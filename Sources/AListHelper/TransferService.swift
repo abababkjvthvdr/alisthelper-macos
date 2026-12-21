@@ -1934,6 +1934,18 @@ enum TransferService {
         return n > 0 ? n : nil
     }
 
+    /// TMDB 记录的正式季数（查不到返回 0）。只用于核对季号，不用于否决集号。
+    static func tmdbSeasonCount(title: String) async -> Int {
+        guard TmdbClient.hasAccess else { return 0 }
+        let pure = showPureName(title)
+        let query = pure.isEmpty ? title : pure
+        let best: TmdbItem?
+        if let cached = await TmdbClient.shared.cachedBest(query) { best = cached }
+        else { best = await TmdbClient.shared.best(query) }
+        guard let best, best.kind == "tv" else { return 0 }
+        return await TmdbClient.shared.maxSeasonNumber(id: best.id, kind: best.kind)
+    }
+
     /// TMDB 记录的总集数（「全剧一共多少集」）。
     /// 注意：这是**总数**，不是「目前更新到第几集」——
     /// 完美世界 TMDB 说 338 集，腾讯目前只更新到 288 集，两者都对。
@@ -2062,17 +2074,32 @@ enum TransferService {
             // 分享里 `第一季/1.mp4` 和 `第二季/1.mkv` 是一集都叫 1，只能靠文件夹分季。
             let tagged = try await client.shareTreeTagged(pwdId: parsed.pwdId, stoken: stoken, maxDepth: 4)
             let files = tagged.map(\.item)
-            // 外层标题明确写了单一季号时（如「黑色五叶草第二季」），以它为准：
-            // 发布组/file 名里的 S06 是 Crunchyroll/平台按老番拆卷的编号（2017 老番被拆成 4~5 季，
-            // 2026 第二季在那些平台被标成 S05/S06），并不是官方季号。
-            // 只约束「内层季号 > 外层季号」这一种情况，避免把真实多季合集误压成同一季。
+            // 季号核对：外层标题明确单一季号 + TMDB 正式季数，双重校准内层文件名里的季号。
+            // 发布组把 2017 老番按 Crunchyroll 口径拆卷编号（《黑色五叶草第二季》文件写 S06E10/S06E11），
+            // 但官方与 TMDB 都只有 2 季，这两集实际是第二季第 10、11 集。
+            // 只在出现「可疑的高季号」时才查 TMDB（有缓存），常规分享零额外请求。
             let outerForcedSeason = (pick?.season ?? 0) > 0 ? pick!.season : (arcSeason ?? 0)
+            let maxInnerSeason = tagged.compactMap(\.season).max() ?? 0
+            let needTmdbSeasonCheck = maxInnerSeason > 0 &&
+                (outerForcedSeason == 0 || maxInnerSeason > outerForcedSeason)
+            let tmdbMaxSeason = needTmdbSeasonCheck ? await tmdbSeasonCount(title: showTitle) : 0
+            if needTmdbSeasonCheck {
+                DistLog.write("season-check 《\(showTitle)》 内层最高 S\(maxInnerSeason) 外层季 \(outerForcedSeason) TMDB季 \(tmdbMaxSeason)")
+            }
             var seasonFromShare: [String: Int] = [:]
             for t in tagged {
                 var s = t.season ?? arcSeason
-                if let raw = t.season, outerForcedSeason > 0, raw > outerForcedSeason {
-                    DistLog.write("season-override 《\(showTitle)》 内层 S\(raw) 服从外层第 \(outerForcedSeason) 季：\(t.item.name)")
-                    s = outerForcedSeason
+                if let raw = t.season {
+                    if tmdbMaxSeason > 0, raw > tmdbMaxSeason {
+                        // TMDB 明确只有 N 季 → 超出的一律是发布组拆卷号，归一到外层季（若合法）或 TMDB 最后一季
+                        let target = (outerForcedSeason > 0 && outerForcedSeason <= tmdbMaxSeason)
+                            ? outerForcedSeason : tmdbMaxSeason
+                        DistLog.write("season-tmdb 《\(showTitle)》 内层 S\(raw) 超过 TMDB \(tmdbMaxSeason) 季 → 归一为第 \(target) 季：\(t.item.name)")
+                        s = target
+                    } else if outerForcedSeason > 0, raw > outerForcedSeason {
+                        DistLog.write("season-override 《\(showTitle)》 内层 S\(raw) 服从外层第 \(outerForcedSeason) 季：\(t.item.name)")
+                        s = outerForcedSeason
+                    }
                 }
                 seasonFromShare[t.item.fid] = s
             }

@@ -391,6 +391,30 @@ final class TmdbClient {
         return n
     }
 
+    /// TMDB 记录的正式季数（`/tv/{id}` 的 seasons 里最大 season_number，排除 Season 0 特别篇）。
+    /// 用来核对资源站/文件名里的 S06 这类发布组拆卷编号是否超出官方季数，带一天缓存。
+    func maxSeasonNumber(id: String, kind: String) async -> Int {
+        guard Self.hasAccess, !id.isEmpty, kind == "tv" else { return 0 }
+        let f = cacheDir.appendingPathComponent("seasons_\(id).txt")
+        if let data = FileManager.default.contents(atPath: f.path),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: f.path),
+           let m = attrs[.modificationDate] as? Date,
+           Date().timeIntervalSince(m) < 86400,
+           let text = String(data: data, encoding: .utf8), let n = Int(text) {
+            return n
+        }
+        var dict = await get("/\(kind)/\(id)", ["language": "zh-CN"]) as? [String: Any]
+        if dict == nil { dict = await get("/\(kind)/\(id)", [:]) as? [String: Any] }
+        let seasons = dict?["seasons"] as? [[String: Any]] ?? []
+        let n = seasons.compactMap { d -> Int? in
+            let sn = (d["season_number"] as? NSNumber)?.intValue ?? 0
+            let cnt = (d["episode_count"] as? NSNumber)?.intValue ?? 0
+            return (sn >= 1 && cnt > 0) ? sn : nil
+        }.max() ?? 0
+        if n > 0 { try? String(n).data(using: .utf8)?.write(to: f) }
+        return n
+    }
+
     /// 每一季各多少集（`/tv/{id}` 里的 seasons 列表：`[{"season_number":1,"episode_count":12}, …]`）。
     /// 季数 <= 1 的剧返回空数组 —— 单季的剧不需要选季。
     func seasonEpisodeList(id: String, kind: String) async -> [Int] {
