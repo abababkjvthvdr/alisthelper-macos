@@ -2062,10 +2062,19 @@ enum TransferService {
             // 分享里 `第一季/1.mp4` 和 `第二季/1.mkv` 是一集都叫 1，只能靠文件夹分季。
             let tagged = try await client.shareTreeTagged(pwdId: parsed.pwdId, stoken: stoken, maxDepth: 4)
             let files = tagged.map(\.item)
+            // 外层标题明确写了单一季号时（如「黑色五叶草第二季」），以它为准：
+            // 发布组/file 名里的 S06 是 Crunchyroll/平台按老番拆卷的编号（2017 老番被拆成 4~5 季，
+            // 2026 第二季在那些平台被标成 S05/S06），并不是官方季号。
+            // 只约束「内层季号 > 外层季号」这一种情况，避免把真实多季合集误压成同一季。
+            let outerForcedSeason = (pick?.season ?? 0) > 0 ? pick!.season : (arcSeason ?? 0)
             var seasonFromShare: [String: Int] = [:]
             for t in tagged {
-                if let s = t.season { seasonFromShare[t.item.fid] = s }
-                else if let s = arcSeason { seasonFromShare[t.item.fid] = s }
+                var s = t.season ?? arcSeason
+                if let raw = t.season, outerForcedSeason > 0, raw > outerForcedSeason {
+                    DistLog.write("season-override 《\(showTitle)》 内层 S\(raw) 服从外层第 \(outerForcedSeason) 季：\(t.item.name)")
+                    s = outerForcedSeason
+                }
+                seasonFromShare[t.item.fid] = s
             }
             // 资源站上的**外层标题**（`嫁金钗 30集全集`）才是权威：
             // 分享里面的文件夹名经常被改成不相干的（`b-ba黑夜`）来躲审查，
