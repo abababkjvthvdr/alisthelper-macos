@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 662" width="1024" height="662" role="img" font-family="-apple-system, 'PingFang SC', 'Segoe UI', sans-serif">
+  <title>AListHelper for macOS — 资源中心推荐页界面示意图</title>
+  <desc>展示资源中心的推荐页，含搜索条、左侧导航、国内海外分类标签与剧集海报网格。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#eef1f6"/><stop offset="1" stop-color="#dfe4ec"/>
+    </linearGradient>
+    <linearGradient id="p1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4a6b"/><stop offset="1" stop-color="#1d2440"/></linearGradient>
+    <linearGradient id="p2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a4a52"/><stop offset="1" stop-color="#3a2028"/></linearGradient>
+    <linearGradient id="p3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f6b63"/><stop offset="1" stop-color="#153a36"/></linearGradient>
+    <linearGradient id="p4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b5a2f"/><stop offset="1" stop-color="#3a2f14"/></linearGradient>
+    <linearGradient id="p5" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a3b6b"/><stop offset="1" stop-color="#2e1a3a"/></linearGradient>
+    <linearGradient id="p6" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a5a3b"/><stop offset="1" stop-color="#26301a"/></linearGradient>
+  </defs>
+  <rect width="1024" height="662" fill="url(#bg)"/>
+  <!-- window -->
+  <rect x="36" y="34" width="952" height="594" rx="14" fill="#ffffff" stroke="#cfd5df" stroke-width="1"/>
+  <rect x="36" y="34" width="952" height="46" rx="14" fill="#f6f7f9"/>
+  <rect x="36" y="66" width="952" height="14" fill="#f6f7f9"/>
+  <circle cx="60" cy="57" r="6" fill="#ff5f57"/><circle cx="82" cy="57" r="6" fill="#febc2e"/><circle cx="104" cy="57" r="6" fill="#28c840"/>
+  <text x="512" y="62" text-anchor="middle" font-size="13" fill="#6b7280" font-weight="500">资源中心</text>
+  <!-- search bar -->
+  <rect x="60" y="94" width="904" height="40" rx="9" fill="#ffffff" stroke="#dfe3ea"/>
+  <circle cx="82" cy="114" r="7" fill="none" stroke="#9aa3b2" stroke-width="1.6"/>
+  <line x1="87" y1="119" x2="92" y2="124" stroke="#9aa3b2" stroke-width="1.6"/>
+  <text x="104" y="119" font-size="13" fill="#9aa3b2">搜剧 / 搜电影，回车搜索</text>
+  <rect x="628" y="101" width="60" height="26" rx="6" fill="#ff7314"/>
+  <text x="658" y="118" text-anchor="middle" font-size="12" fill="#ffffff" font-weight="500">搜索</text>
+  <rect x="696" y="101" width="86" height="26" rx="6" fill="#fff1e9" stroke="#ffd2b8"/>
+  <text x="739" y="118" text-anchor="middle" font-size="12" fill="#e2610a" font-weight="500">资源中心</text>
+  <rect x="790" y="101" width="92" height="26" rx="6" fill="#fff1e9" stroke="#ffd2b8"/>
+  <text x="836" y="118" text-anchor="middle" font-size="12" fill="#e2610a" font-weight="500">Infuse 改名</text>
+  <circle cx="930" cy="114" r="11" fill="none" stroke="#9aa3b2" stroke-width="1.6"/>
+  <circle cx="930" cy="114" r="3.5" fill="none" stroke="#9aa3b2" stroke-width="1.4"/>
+  <!-- sidebar -->
+  <rect x="60" y="146" width="172" height="458" rx="10" fill="#f7f8fa"/>
+  <rect x="72" y="158" width="148" height="30" rx="7" fill="#ffffff" stroke="#e3e7ee"/>
+  <path d="M84 173 h9 m-4 -4 l-4 4 4 4" fill="none" stroke="#6b7280" stroke-width="1.5"/>
+  <text x="100" y="177" font-size="12.5" fill="#374151" font-weight="500">返回 AListHelper</text>
+  <g font-size="13" fill="#374151">
+    <rect x="72" y="200" width="148" height="34" rx="7" fill="transparent"/>
+    <text x="88" y="222">⌕  搜索</text>
+    <rect x="72" y="240" width="148" height="34" rx="7" fill="transparent"/>
+    <text x="88" y="262">◷  追更</text>
+    <rect x="72" y="280" width="148" height="34" rx="7" fill="#ff7314"/>
+    <text x="88" y="302" fill="#ffffff" font-weight="500">★  推荐</text>
+    <rect x="72" y="320" width="148" height="34" rx="7" fill="transparent"/>
+    <text x="88" y="342">⚙  设置</text>
+  </g>
+  <text x="88" y="560" font-size="10.5" fill="#9aa3b2">v1.1.16</text>
+  <!-- content header -->
+  <text x="256" y="172" font-size="17" fill="#1b1f27" font-weight="600">推荐</text>
+  <!-- 国内海外 tabs -->
+  <rect x="256" y="184" width="56" height="26" rx="6" fill="#1b1f27"/>
+  <text x="284" y="201" text-anchor="middle" font-size="12" fill="#ffffff" font-weight="500">国内</text>
+  <rect x="318" y="184" width="56" height="26" rx="6" fill="#eef0f4"/>
+  <text x="346" y="201" text-anchor="middle" font-size="12" fill="#6b7280">海外</text>
+  <!-- category tabs -->
+  <g font-size="12">
+    <rect x="256" y="220" width="52" height="24" rx="6" fill="#eef0f4"/><text x="282" y="236" text-anchor="middle" fill="#374151">电影</text>
+    <rect x="314" y="220" width="52" height="24" rx="6" fill="#ff7314"/><text x="340" y="236" text-anchor="middle" fill="#ffffff" font-weight="500">剧集</text>
+    <rect x="372" y="220" width="52" height="24" rx="6" fill="#eef0f4"/><text x="398" y="236" text-anchor="middle" fill="#374151">动漫</text>
+  </g>
+  <!-- sort -->
+  <text x="900" y="236" text-anchor="end" font-size="11.5" fill="#9aa3b2">排序：热度 ▾</text>
+  <!-- posters -->
+  <g>
+    <rect x="256" y="258" width="126" height="176" rx="9" fill="url(#p1)"/>
+    <circle cx="319" cy="326" r="30" fill="#ffffff" opacity="0.06"/>
+    <text x="319" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">漫长的季节</text>
+    <rect x="370" y="258" width="126" height="176" rx="9" fill="url(#p2)"/>
+    <text x="433" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">繁花</text>
+    <rect x="484" y="258" width="126" height="176" rx="9" fill="url(#p3)"/>
+    <text x="547" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">黑暗荣耀</text>
+    <rect x="598" y="258" width="126" height="176" rx="9" fill="url(#p4)"/>
+    <text x="661" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">漫长的告别</text>
+    <rect x="712" y="258" width="126" height="176" rx="9" fill="url(#p5)"/>
+    <text x="775" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">怪奇物语</text>
+    <rect x="826" y="258" width="126" height="176" rx="9" fill="url(#p6)"/>
+    <text x="889" y="404" text-anchor="middle" font-size="13" fill="#ffffff" font-weight="600">我的解放日志</text>
+  </g>
+  <!-- +追踪 badges -->
+  <g font-size="10" fill="#ffffff" font-weight="600">
+    <rect x="348" y="266" width="28" height="18" rx="5" fill="#ff7314"/><text x="362" y="279" text-anchor="middle">＋追踪</text>
+    <rect x="462" y="266" width="28" height="18" rx="5" fill="#ff7314"/><text x="476" y="279" text-anchor="middle">＋追踪</text>
+    <rect x="576" y="266" width="28" height="18" rx="5" fill="#ff7314"/><text x="590" y="279" text-anchor="middle">＋追踪</text>
+  </g>
+  <!-- ratings -->
+  <g font-size="10.5" fill="#ffd166" font-weight="600">
+    <text x="266" y="280">★ 9.0</text><text x="380" y="280">★ 8.7</text><text x="494" y="280">★ 8.9</text>
+    <text x="608" y="280">★ 8.4</text><text x="722" y="280">★ 8.8</text><text x="836" y="280">★ 9.1</text>
+  </g>
+  <!-- second row -->
+  <g>
+    <rect x="256" y="450" width="126" height="140" rx="9" fill="url(#p5)"/><text x="319" y="530" text-anchor="middle" font-size="12.5" fill="#ffffff" font-weight="600">白夜追凶</text>
+    <rect x="370" y="450" width="126" height="140" rx="9" fill="url(#p1)"/><text x="433" y="530" text-anchor="middle" font-size="12.5" fill="#ffffff" font-weight="600">隐秘的角落</text>
+    <rect x="484" y="450" width="126" height="140" rx="9" fill="url(#p3)"/><text x="547" y="530" text-anchor="middle" font-size="12.5" fill="#ffffff" font-weight="600">山海情</text>
+    <rect x="598" y="450" width="126" height="140" rx="9" fill="url(#p2)"/><text x="661" y="530" text-anchor="middle" font-size="12.5" fill="#ffffff" font-weight="600">人世间</text>
+  </g>
+  <!-- hint card -->
+  <rect x="742" y="450" width="210" height="140" rx="9" fill="#fff8f2" stroke="#ffd9c2"/>
+  <text x="758" y="474" font-size="12" fill="#b8530a" font-weight="600">TMDB 元数据已启用</text>
+  <text x="758" y="498" font-size="11" fill="#8a6a55">海报 · 评分 · 简介 · 演员</text>
+  <text x="758" y="518" font-size="11" fill="#8a6a55">集数自动核对，超过总集数</text>
+  <text x="758" y="536" font-size="11" fill="#8a6a55">的分享降级到备选</text>
+  <rect x="758" y="552" width="150" height="24" rx="6" fill="#ff7314"/>
+  <text x="833" y="568" text-anchor="middle" font-size="11" fill="#ffffff" font-weight="500">详情里「自己选版本」→</text>
+</svg>

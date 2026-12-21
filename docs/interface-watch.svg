@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 662" width="1024" height="662" role="img" font-family="-apple-system, 'PingFang SC', 'Segoe UI', sans-serif">
+  <title>AListHelper for macOS — 搜剧与追更页界面示意图</title>
+  <desc>展示追更列表与定时巡检设置，含每部剧的最新集号、检查时间、状态操作与巡检时间点。</desc>
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef1f6"/><stop offset="1" stop-color="#dfe4ec"/></linearGradient>
+    <linearGradient id="wp1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4a6b"/><stop offset="1" stop-color="#1d2440"/></linearGradient>
+    <linearGradient id="wp2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a4a52"/><stop offset="1" stop-color="#3a2028"/></linearGradient>
+    <linearGradient id="wp3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f6b63"/><stop offset="1" stop-color="#153a36"/></linearGradient>
+  </defs>
+  <rect width="1024" height="662" fill="url(#bg2)"/>
+  <rect x="36" y="34" width="952" height="594" rx="14" fill="#ffffff" stroke="#cfd5df" stroke-width="1"/>
+  <rect x="36" y="34" width="952" height="46" rx="14" fill="#f6f7f9"/>
+  <rect x="36" y="66" width="952" height="14" fill="#f6f7f9"/>
+  <circle cx="60" cy="57" r="6" fill="#ff5f57"/><circle cx="82" cy="57" r="6" fill="#febc2e"/><circle cx="104" cy="57" r="6" fill="#28c840"/>
+  <text x="512" y="62" text-anchor="middle" font-size="13" fill="#6b7280" font-weight="500">追更</text>
+  <!-- sidebar -->
+  <rect x="60" y="146" width="172" height="458" rx="10" fill="#f7f8fa"/>
+  <rect x="72" y="158" width="148" height="30" rx="7" fill="#ffffff" stroke="#e3e7ee"/>
+  <text x="100" y="177" font-size="12.5" fill="#374151" font-weight="500">← 返回 AListHelper</text>
+  <g font-size="13" fill="#374151">
+    <text x="88" y="222">⌕  搜索</text>
+    <rect x="72" y="240" width="148" height="34" rx="7" fill="#ff7314"/>
+    <text x="88" y="262" fill="#ffffff" font-weight="500">◷  追更</text>
+    <text x="88" y="302">★  推荐</text>
+    <text x="88" y="342">⚙  设置</text>
+  </g>
+  <!-- header -->
+  <text x="256" y="172" font-size="17" fill="#1b1f27" font-weight="600">追更列表</text>
+  <text x="900" y="172" text-anchor="end" font-size="11.5" fill="#9aa3b2">共 3 部在追</text>
+  <!-- watch rows -->
+  <g>
+    <rect x="256" y="188" width="696" height="92" rx="10" fill="#ffffff" stroke="#e6e9ef"/>
+    <rect x="268" y="200" width="62" height="68" rx="7" fill="url(#wp1)"/>
+    <text x="299" y="240" text-anchor="middle" font-size="11" fill="#ffffff" font-weight="600">漫长的季节</text>
+    <text x="344" y="212" font-size="14" fill="#1b1f27" font-weight="600">漫长的季节</text>
+    <text x="344" y="234" font-size="11.5" fill="#6b7280">最新 E12 · 上次检查 2 分钟前</text>
+    <rect x="344" y="246" width="52" height="20" rx="5" fill="#e7f6ec"/><text x="370" y="260" text-anchor="middle" font-size="10.5" fill="#1a7f3c" font-weight="600">启用中</text>
+    <rect x="688" y="212" width="76" height="26" rx="6" fill="#fff1e9" stroke="#ffd2b8"/><text x="726" y="229" text-anchor="middle" font-size="11" fill="#e2610a">立即检查</text>
+    <rect x="772" y="212" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="798" y="229" text-anchor="middle" font-size="11" fill="#6b7280">暂停</text>
+    <rect x="832" y="212" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="858" y="229" text-anchor="middle" font-size="11" fill="#b23b2e">删除</text>
+    <text x="344" y="270" font-size="10.5" fill="#2f8f4e">✓ 今日新增 E12 · 约 1.4 GB</text>
+  </g>
+  <g>
+    <rect x="256" y="290" width="696" height="82" rx="10" fill="#ffffff" stroke="#e6e9ef"/>
+    <rect x="268" y="302" width="62" height="58" rx="7" fill="url(#wp2)"/>
+    <text x="299" y="336" text-anchor="middle" font-size="11" fill="#ffffff" font-weight="600">繁花</text>
+    <text x="344" y="324" font-size="14" fill="#1b1f27" font-weight="600">繁花</text>
+    <text x="344" y="345" font-size="11.5" fill="#6b7280">最新 E30 · 上次检查 40 分钟前</text>
+    <rect x="344" y="354" width="52" height="16" rx="5" fill="#e7f6ec"/><text x="370" y="366" text-anchor="middle" font-size="10" fill="#1a7f3c" font-weight="600">启用中</text>
+    <rect x="688" y="314" width="76" height="26" rx="6" fill="#fff1e9" stroke="#ffd2b8"/><text x="726" y="331" text-anchor="middle" font-size="11" fill="#e2610a">立即检查</text>
+    <rect x="772" y="314" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="798" y="331" text-anchor="middle" font-size="11" fill="#6b7280">暂停</text>
+    <rect x="832" y="314" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="858" y="331" text-anchor="middle" font-size="11" fill="#b23b2e">删除</text>
+  </g>
+  <g>
+    <rect x="256" y="382" width="696" height="82" rx="10" fill="#ffffff" stroke="#e6e9ef"/>
+    <rect x="268" y="394" width="62" height="58" rx="7" fill="url(#wp3)"/>
+    <text x="299" y="428" text-anchor="middle" font-size="11" fill="#ffffff" font-weight="600">黑暗荣耀</text>
+    <text x="344" y="416" font-size="14" fill="#1b1f27" font-weight="600">黑暗荣耀 第二季</text>
+    <text x="344" y="437" font-size="11.5" fill="#6b7280">最新 E8 · 上次检查 3 小时前</text>
+    <rect x="344" y="446" width="44" height="16" rx="5" fill="#f2f3f6"/><text x="366" y="458" text-anchor="middle" font-size="10" fill="#8a93a3" font-weight="600">已暂停</text>
+    <rect x="688" y="406" width="76" height="26" rx="6" fill="#fff1e9" stroke="#ffd2b8"/><text x="726" y="423" text-anchor="middle" font-size="11" fill="#e2610a">立即检查</text>
+    <rect x="772" y="406" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="798" y="423" text-anchor="middle" font-size="11" fill="#6b7280">继续</text>
+    <rect x="832" y="406" width="52" height="26" rx="6" fill="#f2f3f6" stroke="#e3e7ee"/><text x="858" y="423" text-anchor="middle" font-size="11" fill="#b23b2e">删除</text>
+  </g>
+  <!-- 定时巡检 panel -->
+  <rect x="256" y="482" width="696" height="122" rx="10" fill="#fbfbfd" stroke="#e6e9ef"/>
+  <text x="272" y="508" font-size="13" fill="#1b1f27" font-weight="600">定时巡检</text>
+  <rect x="780" y="495" width="38" height="20" rx="10" fill="#ff7314"/><circle cx="810" cy="505" r="7" fill="#ffffff"/>
+  <text x="828" y="509" font-size="11" fill="#1a7f3c" font-weight="600">已开启</text>
+  <text x="272" y="534" font-size="11.5" fill="#6b7280">巡检时间点（不限个数）：</text>
+  <g font-size="11">
+    <rect x="272" y="546" width="58" height="24" rx="6" fill="#ffffff" stroke="#dfe3ea"/><text x="301" y="562" text-anchor="middle" fill="#374151">08:00</text>
+    <rect x="336" y="546" width="58" height="24" rx="6" fill="#ffffff" stroke="#dfe3ea"/><text x="365" y="562" text-anchor="middle" fill="#374151">12:30</text>
+    <rect x="400" y="546" width="58" height="24" rx="6" fill="#ffffff" stroke="#dfe3ea"/><text x="429" y="562" text-anchor="middle" fill="#374151">18:00</text>
+    <rect x="464" y="546" width="58" height="24" rx="6" fill="#ffffff" stroke="#dfe3ea"/><text x="493" y="562" text-anchor="middle" fill="#374151">22:00</text>
+    <rect x="528" y="546" width="30" height="24" rx="6" fill="#fff1e9" stroke="#ffd2b8"/><text x="543" y="562" text-anchor="middle" fill="#e2610a">＋</text>
+  </g>
+  <rect x="600" y="546" width="76" height="24" rx="6" fill="#1b1f27"/><text x="638" y="562" text-anchor="middle" font-size="11" fill="#ffffff">立即巡检</text>
+  <rect x="684" y="546" width="52" height="24" rx="6" fill="#ffffff" stroke="#dfe3ea"/><text x="710" y="562" text-anchor="middle" font-size="11" fill="#6b7280">记录</text>
+  <text x="272" y="592" font-size="10.5" fill="#9aa3b2">下次巡检 12:30 · 错过时间点后启动会自动补跑</text>
+</svg>

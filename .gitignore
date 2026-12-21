@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+*.ipa
+*.zip
+*.app/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
