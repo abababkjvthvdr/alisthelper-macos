@@ -376,7 +376,42 @@ enum TransferService {
             return Outcome(ok: false,
                            message: "这些分享都被夸克判为违规封禁了（\(dead.count) 条），已全部拉黑，换个关键词再搜")
         }
-        let candidates = liveCandidates
+        // 同一条分享常被多个 TG 频道重复转发，按 URL 去重；
+        // 外层标题明显就不是视频剧集（有声书/小说/PS 教程）的直接跳过，省掉几百次无效分享请求。
+        let nonVideoHints = ["有声书", "有声剧", "mp3", ".txt", "epub", "mobi", "精校版",
+                             "全本", "小说", "ps教程", "修图", "设计课程", "团练",
+                             "妆效", "调色", "角色班", "立体字"]
+        var seenURLs = Set<String>()
+        let candidates = liveCandidates.filter { r in
+            guard seenURLs.insert(r.url).inserted else { return false }
+            let low = r.title.lowercased()
+            return !nonVideoHints.contains { low.contains($0) }
+        }
+        DistLog.write("candidate-filter 《\(showName)》 \(liveCandidates.count) -> \(candidates.count)（去重+非视频预筛）")
+
+        // ===== 巡检快速判定：全站分享都不比网盘已存的最大集更新 → 立刻收工 =====
+        // 以前没有这一道，明明网盘已经有 194 集、全站最高也只有 194 集，
+        // 却还要逐条打开几百条分享去确认，巡检跑十几分钟都停不下来。
+        let isWatchSweep = (watchId != nil && pick == nil)
+        if isWatchSweep, folder != .movie {
+            let savedMax = savedKeys.max()?.episode ?? 0
+            // 标题没写集数的分享（多为 TG 转发）实测最多 8 条，避免漏掉「标题没写但实际更新」的链接
+            let untitled = Array(candidates.filter { maxEpisode(in: $0.title) == 0 }.prefix(8))
+            var probedMax = 0
+            for r in untitled {
+                if let ep = await probeMaxEpisode(url: r.url, client: client) {
+                    probedMax = max(probedMax, ep)
+                }
+            }
+            let bestClaimed = max(outerLimit, probedMax)
+            if savedMax > 0, bestClaimed > 0, savedMax >= bestClaimed {
+                DistLog.write("watch-early-stop 《\(showName)》 网盘已到 \(savedMax) 集，全站候选最高 \(bestClaimed) 集（实测 \(probedMax)），无新集直接收工")
+                var res = Outcome(ok: true, message: "《\(title)》网盘已存到第 \(savedMax) 集，全站分享最高到第 \(bestClaimed) 集，暂无新集")
+                res.allEpisodes = savedKeys.map(\.episode).sorted()
+                return res
+            }
+            DistLog.write("watch-probe 《\(showName)》 网盘已到 \(savedMax) 集，全站候选最高 \(bestClaimed) 集（实测 \(probedMax)），继续找新集")
+        }
 
         var already = Set(center.history.filter { $0.title == showName }.map(\.url))
         // 上次用过的链接如果这次还是那条，先让它去队尾——它要是不更新了，
@@ -512,6 +547,11 @@ enum TransferService {
         let isMovie = folder == .movie
         for item in queue {
             if isMovie, !addedAll.isEmpty { break }
+            // 巡检兜底上限：避免极端情况下试完几百条失效/无关链接、跑十几分钟不结束
+            if watchId != nil, pick == nil, tried >= 60 {
+                DistLog.write("watch-attempt-limit 《\(showName)》 已试 \(tried) 条分享，停止本轮巡检")
+                break
+            }
             // 还缺哪些集：手动选集时按用户选的集号算，不受 TMDB 分季总集数 total 截断
             let stillMissing: Set<Int> = {
                 if let pick, !pick.wantsAll {
@@ -1730,9 +1770,9 @@ enum TransferService {
             if strength == nil { s -= 80 }
             if alreadySaved.contains(r.url) && !ignoreUsed { s -= 35 }
             if looksLikeFullPack(r.title) { s -= 10 }
-            // 集号超过 TMDB 记录的总集数：不是这部剧（同名短剧/别的剧），直接排除，不参与排序。
-            // 用户明确手动选集时跳过这条（年番连续编号 205 > TMDB 第一季 30 集）。
-            if expected > 0, ep > expected, (pick == nil || pick!.wantsAll) { continue }
+            // TMDB 分季总集数只作参考，不用来排除候选：年番在 TMDB 常只记一季
+            // （《遮天》60 集、《凡人修仙传》30 集），实际更到 194/205 集，
+            // 以前这里会把全部正片排除，只剩下有声书/PS 教程逐条空转。
             if ep == 0 { s -= 8 }
             // 比本地新才有意义；差太多说明是错版本
             if newestLocal > 0, ep > newestLocal {
@@ -2064,22 +2104,11 @@ enum TransferService {
                                    message: "这条分享不是电影正片（\(vids.count) 个文件、平均 \(avgMB)MB 一个，像短剧/片段），已跳过")
                 }
             }
-            // TMDB 记录的总集数：超过这个上限说明整个分享不是目标作品。
-            // 这是零成本、本地且确定的规则，必须在 AI 前先挡掉。
+            // TMDB 总集数仅供参考，不再据此否决整条分享：
+            // 年番连续编号（《遮天》194 集 vs TMDB 60 集、《凡人修仙传》205 集 vs TMDB 30 集）
+            // 会被误判成「不是这部剧」，导致巡检把所有正片跳过、逐条试几百条无关链接。
             let tmdbTotal = await expectedEpisodes(title: showTitle)
-            DistLog.write("tmdb-total 《\(showTitle)》=\(tmdbTotal) min-video=\(minVideoBytes / 1024 / 1024)MB count=\(toSave.count)")
-            // 用户明确手动选集时，集号以用户选的为准，不用 TMDB 分季总集数否决整条分享：
-            // 《凡人修仙传》年番更到 205 集，TMDB 第一季只记 30 集，否则整条分享会被判成「不是这部剧」。
-            if tmdbTotal > 0, !manualImport, (pick == nil || pick!.wantsAll) {
-                let over = toSave.compactMap { it -> Int? in
-                    guard !it.isDir, let ep = ShareRules.episode(from: it.name) else { return nil }
-                    return ep > tmdbTotal ? ep : nil
-                }
-                if let maxOver = over.max() {
-                    return Outcome(ok: false,
-                                   message: "这条分享集号到第 \(maxOver) 集，超过 TMDB 记录的总集数 \(tmdbTotal) 集，判定不是《\(shareTitleForMessage(showTitle))》，整条跳过换下一条")
-                }
-            }
+            DistLog.write("tmdb-total 《\(showTitle)》=\(tmdbTotal)（仅参考，不作集数否决） min-video=\(minVideoBytes / 1024 / 1024)MB count=\(toSave.count)")
 
             // ===== 本地规则（不再让 AI 按内层文件名否决）=====
             // 用户最新规则：外层资源站标题是搜索的剧名就够了；内层名字为了规避夸克审查
