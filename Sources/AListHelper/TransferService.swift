@@ -552,6 +552,13 @@ enum TransferService {
                 DistLog.write("watch-attempt-limit 《\(showName)》 已试 \(tried) 条分享，停止本轮巡检")
                 break
             }
+            // 巡检增量快筛：标题明写「更新至 N 集」且 N <= 网盘已存最大集，
+            // 这条分享不可能带来新集，直接跳过，不打开分享、不消耗尝试次数。
+            if watchId != nil, pick == nil, folder != .movie {
+                let claimed = maxEpisode(in: item.title)
+                let savedMax = savedKeys.max()?.episode ?? 0
+                if claimed > 0, savedMax > 0, claimed <= savedMax { continue }
+            }
             // 还缺哪些集：手动选集时按用户选的集号算，不受 TMDB 分季总集数 total 截断
             let stillMissing: Set<Int> = {
                 if let pick, !pick.wantsAll {
