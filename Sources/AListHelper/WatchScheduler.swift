@@ -193,44 +193,49 @@ final class WatchScheduler: ObservableObject {
 
         let center = ResourceCenter.shared
         guard center.isQuarkConnected else { return "还没连接夸克网盘" }
-        // 用户规则（2026-12-22）：巡检以「网盘剧集文件夹里实际存在的文件夹」为唯一基准。
-        // 不管是不是在 App 里搜过、哪怕是在夸克 App 里手写新建的剧名文件夹，
-        // 到巡检时间也自动加入追并全站搜索保存；反过来删掉的剧不会巡检。
-        let netdiskShowFolders = await Self.liveShowFolderNames()
-        var targets: [ResourceCenter.Watch] = []
-        if let live = netdiskShowFolders {
-            for folder in live {
-                let clean = TransferService.normalizeShowFolder(folder)
-                guard !clean.isEmpty else { continue }
-                if let existing = center.watches.first(where: { w in
-                    ShareRules.folderIsShow(folder, show: w.title)
-                        || ShareRules.folderIsShow(clean, show: w.title)
-                }) {
-                    if !existing.enabled { center.updateWatch(id: existing.id) { $0.enabled = true } }
-                    if let fresh = center.watches.first(where: { $0.id == existing.id }),
-                       !targets.contains(where: { $0.id == fresh.id }) {
-                        targets.append(fresh)
-                    }
-                } else {
-                    // 搜索关键词用去掉 `(年份)` 的纯剧名，资源站通常不带年份
-                    var searchName = clean
-                    if let r = searchName.range(of: #"\s*\(\d{4}\)\s*$"#, options: .regularExpression) {
-                        searchName.removeSubrange(r)
-                    }
-                    if searchName.isEmpty { searchName = clean }
-                    let created = center.addWatch(.init(title: clean, keyword: searchName,
-                                                       folder: ResourceCenter.MediaFolder.tv.rawValue,
-                                                       enabled: true, isMovie: false,
-                                                       folderWasLearned: true))
-                    if !targets.contains(where: { $0.id == created.id }) { targets.append(created) }
-                }
-            }
-            if targets.isEmpty { return "剧集文件夹里没有需要巡检的剧" }
-        } else {
-            // 读不到网盘目录（网络/登录问题）时退回原追更列表，避免误杀
-            targets = center.watches.filter(\.enabled)
-            guard !targets.isEmpty else { return "没有启用中的追更" }
+        // 用户规则（2026-12-22 更新）：巡检以「网盘 剧集/电影 两个文件夹里实际存在的剧目录」为唯一基准。
+        // 不管是不是在 App 里搜过、哪怕是在夸克 App 里手写新建的剧名文件夹都巡检；
+        // 在网盘 App 里删掉的剧（包括电影/剧集里的文件夹）一律不再巡检、不再重新建回来。
+        // 严格按「分类 + 剧名」匹配，避免电影里删掉的《东京复仇者》被剧集里同名 watch 当成电影又存回去。
+        guard let live = await Self.liveShowFolderEntries() else {
+            DistLog.write("watch-schedule 读不到网盘剧集/电影目录，跳过本轮巡检（绝不按旧追更列表补存）")
+            return "读不到网盘目录，本轮巡检跳过"
         }
+        var targets: [ResourceCenter.Watch] = []
+        for entry in live {
+            let clean = TransferService.normalizeShowFolder(entry.name)
+            guard !clean.isEmpty else { continue }
+            let isMovie = entry.folder == .movie
+            if let existing = center.watches.first(where: { w in
+                w.mediaFolder == entry.folder &&
+                (ShareRules.folderIsShow(entry.name, show: w.title)
+                    || ShareRules.folderIsShow(clean, show: w.title))
+            }) {
+                if !existing.enabled { center.updateWatch(id: existing.id) { $0.enabled = true } }
+                // 分类一律锁死为网盘实际所在目录，TMDB 不得再改（否则电影里删掉的剧会被剧集同名 watch 重建回电影）
+                if existing.isMovie != isMovie || !existing.folderWasLearned {
+                    center.updateWatch(id: existing.id) { $0.isMovie = isMovie; $0.folderWasLearned = true }
+                }
+                if let fresh = center.watches.first(where: { $0.id == existing.id }),
+                   !targets.contains(where: { $0.id == fresh.id }) {
+                    targets.append(fresh)
+                }
+            } else {
+                // 搜索关键词用去掉 `(年份)` 的纯剧名，资源站通常不带年份
+                var searchName = clean
+                if let r = searchName.range(of: #"\s*\(\d{4}\)\s*$"#, options: .regularExpression) {
+                    searchName.removeSubrange(r)
+                }
+                if searchName.isEmpty { searchName = clean }
+                let created = center.addWatch(.init(title: clean, keyword: searchName,
+                                                   folder: entry.folder.rawValue,
+                                                   enabled: true, isMovie: isMovie,
+                                                   folderWasLearned: true))
+                if !targets.contains(where: { $0.id == created.id }) { targets.append(created) }
+            }
+        }
+        if targets.isEmpty { return "网盘剧集/电影文件夹里没有需要巡检的剧" }
+        DistLog.write("watch-targets 网盘实际目录 \(live.count) 个 -> 巡检 \(targets.count) 部：\(targets.map { "\($0.mediaFolder.rawValue)/\($0.title)" }.joined(separator: "、"))")
 
         var lines: [String] = []      // 有更新的
         let gaps: [String] = []       // 有缺集的
@@ -244,7 +249,7 @@ final class WatchScheduler: ObservableObject {
             var manualDelivered = false
             // 优先检查「当时保存的那条分享」：手动链接页加的，或搜索结果里保存成功时记下的 lastShareURL。
             // 它带来了新集就只用它；失效 / 没新增 / 只剩已观看集才交给下面的全站搜索兜底。
-            var savedLink = center.manualShares.first(where: { $0.folder == .tv && $0.title == w.title })
+            var savedLink = center.manualShares.first(where: { $0.folder == w.mediaFolder && $0.title == w.title })
             if savedLink == nil, !w.lastShareURL.isEmpty {
                 var tmp = ResourceCenter.ManualShare(title: w.title, url: w.lastShareURL, folder: w.mediaFolder)
                 tmp.watchedFrom = w.watchedFrom
@@ -314,7 +319,7 @@ final class WatchScheduler: ObservableObject {
     /// 跑一条手动剧集链接：固定用用户给的分享，有新集才存，存完立刻整理改名。
     private func runManual(_ share: ResourceCenter.ManualShare) async -> CheckResult {
         let center = ResourceCenter.shared
-        let before = await localAudit(name: share.title)
+        let before = await localAudit(name: share.title, folder: share.folder)
         // 已观看区间：这段用户自己看完了、在夸克 App 里删掉了，巡检不许补回来。
         // 用户的原话：「我写 1 到 15 集已观看勾选上，这 15 集就不用补了，就更新多出来的」。
         let outcome = await TransferService.checkManualSeriesLink(share, center: center,
@@ -335,7 +340,8 @@ final class WatchScheduler: ObservableObject {
                                                                      name: share.title, title: share.title)
         center.updateManualShare(id: share.id, lastImportedAt: Date(),
                                  error: organized.renamed ? "" : "转存成功，但改名待补")
-        let after = await localAudit(name: organized.name.isEmpty ? share.title : organized.name)
+        let after = await localAudit(name: organized.name.isEmpty ? share.title : organized.name,
+                                     folder: share.folder)
         let added = Array(Set(after.keys).subtracting(Set(before.keys))).sorted()
         let addedCount = added.isEmpty ? outcome.addedKeys.count : added.count
         if addedCount == 0 {
@@ -355,35 +361,46 @@ final class WatchScheduler: ObservableObject {
         var extra: [String] = []
         let size = Self.sizeText(outcome.addedBytes)
         if !size.isEmpty { extra.append("本次新增约 \(size)") }
-        let body = await TransferService.pushSummary(outcome: o, folder: .tv,
+        let body = await TransferService.pushSummary(outcome: o, folder: share.folder,
                                                      finalName: finalName,
                                                      renamed: organized.renamed,
                                                      extra: extra)
         return CheckResult(state: .added, line: body)
     }
 
-    /// 列出网盘「剧集」文件夹里实际存在的剧目录名（只列目录，不创建）。
-    /// 返回 nil 表示读不到（网络/未登录）：这种情况下不按文件夹过滤，避免误杀所有剧。
-    private static func liveShowFolderNames() async -> [String]? {
+    /// 网盘「剧集」与「电影」两个分类下实际存在的剧文件夹（只读，不创建任何目录）。
+    /// 返回 nil 表示读不到（网络/登录问题）：此时跳过本轮巡检，绝不退回旧追更列表把已删的剧存回来。
+    private struct LiveShowEntry {
+        let name: String
+        let folder: ResourceCenter.MediaFolder
+    }
+
+    private static func liveShowFolderEntries() async -> [LiveShowEntry]? {
         let center = ResourceCenter.shared
         guard center.isQuarkConnected else { return nil }
         let client = QuarkClient(cookie: center.quarkCookie)
         let rootId = center.rootFid.isEmpty ? "0" : center.rootFid
-        guard let cat = try? await client.findOrCreateFolder(name: ResourceCenter.MediaFolder.tv.rawValue,
-                                                            parentId: rootId) else { return nil }
-        guard let items = try? await client.listAllItems(directoryId: cat) else { return nil }
-        return items.filter(\.isDir).map(\.name)
+        guard let rootItems = try? await client.listAllItems(directoryId: rootId) else { return nil }
+        var out: [LiveShowEntry] = []
+        for folder in [ResourceCenter.MediaFolder.tv, .movie] {
+            guard let cat = rootItems.first(where: { $0.isDir && $0.name == folder.rawValue }) else { continue }
+            guard let items = try? await client.listAllItems(directoryId: cat.fid) else { return nil }
+            for it in items where it.isDir {
+                out.append(LiveShowEntry(name: it.name, folder: folder))
+            }
+        }
+        return out
     }
 
     /// 本地目录里现在有哪些「季 + 集」（用来看手动链接这次真的多了哪几集）。
     /// 必须带季：第一季第 1 集已经在的时候，第二季第 1 集也算新的一集。
-    private func localAudit(name: String) async -> (keys: [EpKey], maxEpisode: Int) {
+    private func localAudit(name: String, folder: ResourceCenter.MediaFolder = .tv) async -> (keys: [EpKey], maxEpisode: Int) {
         let center = ResourceCenter.shared
         guard center.isQuarkConnected else { return ([], 0) }
         let client = QuarkClient(cookie: center.quarkCookie)
         do {
             let rootId = center.rootFid.isEmpty ? "0" : center.rootFid
-            let cat = try await client.findOrCreateFolder(name: ResourceCenter.MediaFolder.tv.rawValue, parentId: rootId)
+            let cat = try await client.findOrCreateFolder(name: folder.rawValue, parentId: rootId)
             let show = try await client.findOrCreateFolder(name: TransferService.normalizeShowFolder(name), parentId: cat)
             let keys = await TransferService.existingEpisodes(client: client, directoryId: show, season: 0)
             return (Array(keys).sorted(), keys.map(\.episode).max() ?? 0)
