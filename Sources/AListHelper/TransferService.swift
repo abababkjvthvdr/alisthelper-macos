@@ -603,6 +603,11 @@ enum TransferService {
             let clean = await tidyAfterTransfer(outcome, folder: folder, showName: showName,
                                                 client: client, before: have.union(addedAll), pick: pick,
                                                 outerLimit: outerLimit)
+            // 巡检增量基线随落盘前移：下一条分享不会再把刚存好的同一集重复转存一遍
+            if watchId != nil, pick == nil {
+                savedKeys.formUnion(outcome.allKeys)
+                savedKeys.formUnion(clean.allEpisodes.map { EpKey(season: 1, episode: $0) })
+            }
             _ = await tidyNested(outcome, folder: folder, showName: showName, client: client,
                                  pick: pick, madeRootFolder: madeRootFolder)
             if !clean.added.isEmpty {
