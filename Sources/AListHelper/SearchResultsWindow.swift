@@ -64,6 +64,13 @@ struct SearchResultsView: View {
     /// 转存成功后的提示（弹窗 + 一行结果）
     @State private var successInfo: TransferService.Outcome?
     @State private var showSuccess = false
+    /// 全站搜索后没找到目标集数时的明确提示（用户要求「没有的话给个提示」）
+    @State private var noEpisodeNotice: String?
+    /// 外层标题没写集数的链接，打开分享实测到的最大集号（url -> 集号）
+    @State private var probedEpisodes: [String: Int] = [:]
+    /// 探测批次：同一批结果只探一次，避免探测失败时和重排互相触发死循环
+    @State private var probeGeneration = 0
+    @State private var probedGeneration = -1
     /// 搜完之后先把**海报详情**弹出来（和推荐页点海报一模一样的那个页面）。
     /// 用户点「关掉」或「自己选版本」才看到下面的链接列表。
     ///
@@ -122,6 +129,7 @@ struct SearchResultsView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: searchNonce) {
+            probeGeneration &+= 1
             // 打开资源中心 / 切回搜索页都会触发这个 task：没有关键词就什么都不做。
             // 以前这里会照样去「识别《》」，然后弹一个空的详情窗 —— 用户还没搜呢。
             guard !activeKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -145,6 +153,21 @@ struct SearchResultsView: View {
             Button("好") { }
         } message: { o in
             Text(TransferService.successSummary(o))
+        }
+        .alert("这次没存成", isPresented: Binding(get: { noEpisodeNotice != nil },
+                                                   set: { if !$0 { noEpisodeNotice = nil } })) {
+            Button("全站搜索并保存") {
+                noEpisodeNotice = nil
+                Task { await acquire(allSites: true) }
+            }
+            Button("知道了", role: .cancel) { noEpisodeNotice = nil }
+        } message: {
+            Text(noEpisodeNotice ?? "")
+        }
+        .task(id: rankNonce) {
+            // 外层标题没写集数时，后台打开前几条分享实测一下，把真实集数补到列表上
+            guard center.isQuarkConnected else { return }
+            await probeMissingEpisodes(cachedAllQuark)
         }
     }
 
@@ -759,7 +782,8 @@ struct SearchResultsView: View {
     /// 这条分享「声称的集号」是不是明显不是这部剧。
     /// TMDB 的 338 是**全剧总集数**，腾讯目前只更新到 288——两者都对；只有超过总集数才排除。
     private func overEpisodeCount(_ r: ResourceSearch.Result) -> Bool {
-        guard expectedEpisodes > 0, let ep = Int(r.episodeTag) else { return false }
+        // 手动选集时以用户选的集号为准：年番按连续编号，TMDB 常只记第一季集数
+        guard pickMode == .all, expectedEpisodes > 0, let ep = Int(r.episodeTag) else { return false }
         return ep > expectedEpisodes
     }
 
@@ -784,6 +808,9 @@ struct SearchResultsView: View {
                 let over = overEpisodeCount(r)
                 tag("第 \(r.episodeTag) 集", color: over ? .orange : .green)
                     .help(over ? "集号超过 TMDB 记录的 \(expectedEpisodes) 集，可能不是这部剧" : "")
+            } else if let probed = probedEpisodes[r.url], probed > 0 {
+                tag("实测至 \(probed) 集", color: .green)
+                    .help("标题没写集数，已打开这条分享确认里面最到第 \(probed) 集")
             }
             if r.url == fullestURL {
                 tag(manualTotal > 0 ? "集数最多（\(r.episodeTag)/\(manualTotal) 集）" : "集数最多", color: .purple)
@@ -823,13 +850,26 @@ struct SearchResultsView: View {
         let target = targetFolderName
         let snapshot = results
         let expected = expectedEpisodes
+        let probed = probedEpisodes
         let derived = await Task.detached(priority: .utility) {
             let quark = snapshot.filter(\.isQuark)
+            // 标题没写集数时，用后台实测到的集号参与排序与「集数最多」判定
+            func epOf(_ r: ResourceSearch.Result) -> Int {
+                max(ResourceSearch.Result.maxEpisode(in: r.title), probed[r.url] ?? 0)
+            }
+            // TG 频道来源优先展示：site 以 "telegram:" 开头的排前面。
+            // 优先级：是否 TG 来源 > 标题相关度 > 最大集数。
+            func isTelegram(_ r: ResourceSearch.Result) -> Bool {
+                r.site.hasPrefix("telegram:")
+            }
             let sorted = quark.sorted { a, b in
+                let ta = isTelegram(a)
+                let tb = isTelegram(b)
+                if ta != tb { return ta }          // TG 来源优先
                 let ra = TransferService.matchStrength(a.title, target: target) ?? 0
                 let rb = TransferService.matchStrength(b.title, target: target) ?? 0
                 if ra != rb { return ra > rb }
-                return ResourceSearch.Result.maxEpisode(in: a.title) > ResourceSearch.Result.maxEpisode(in: b.title)
+                return epOf(a) > epOf(b)
             }
             let excluded = quark.filter { r in
                 guard TransferService.matches(r.title, target: target) != nil else { return false }
@@ -837,8 +877,8 @@ struct SearchResultsView: View {
                 return ep > expected
             }
             let fullest = quark.max { a, b in
-                let ea = ResourceSearch.Result.maxEpisode(in: a.title)
-                let eb = ResourceSearch.Result.maxEpisode(in: b.title)
+                let ea = epOf(a)
+                let eb = epOf(b)
                 if ea != eb { return ea < eb }
                 return a.score < b.score
             }
@@ -910,9 +950,9 @@ struct SearchResultsView: View {
             return selectedURL == nil ? "先选一条链接" : "获取选中的这条"
         }
         if let p = episodePick, !p.wantsAll {
-            return "获取到我的网盘（\(p.summary)）"
+            return selectedURL == nil ? "全站搜索并保存（\(p.summary)）" : "获取到我的网盘（\(p.summary)）"
         }
-        return "获取到我的网盘"
+        return selectedURL == nil ? "全站搜索并保存" : "获取到我的网盘"
     }
 
     private func versionCountText(for c: TmdbItem) -> String {
@@ -1002,15 +1042,15 @@ struct SearchResultsView: View {
                 HStack(spacing: 5) {
                     if busy && gatheringAll { ProgressView().controlSize(.mini) }
                     Image(systemName: "square.and.arrow.down.on.square")
-                    Text("全站搜刮（不选链接，资源站全部结果里只刮《\(targetFolderName)》）")
+                    Text("全站搜索并保存（不选链接，实时搜全部资源站与 TG 群）")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(busy ? 0.06 : 0.14)))
             }
             .buttonStyle(.plain)
-            .disabled(busy || quarkCount == 0)
-            .help("不锁定哪一条分享：把资源站的全部结果一条条刮出这部剧的集（合集包里别的剧不要），按上面的保存方式")
+            .disabled(busy)
+            .help("不选链接：实时搜全部资源站与 TG 群，按上面填的集数挑能覆盖的分享保存")
             Spacer()
             if !excludedCandidates.isEmpty {
                 Text("已排除 \(excludedCandidates.count) 条（集号对不上）")
@@ -1260,6 +1300,105 @@ struct SearchResultsView: View {
     /// 把 4 个资源站的全部结果（合集包除外）交给转存服务，一条条刮出这部剧的集。
     /// 以前只有「用第一条 / 用选中的那条」两个入口，第一条往往就是合集包 ——
     /// 用户说的「我不要集合包，搜什么是什么」指的就是这件事。
+    /// 按用户选的模式匹配 TMDB 条目（只影响海报/ID，绝不改分类）：
+    /// 选「剧集」时若海报落在同名电影，换成同名剧集条目；
+    /// 选「电影」时若海报落在同名剧集，换成同名电影条目。
+    private func resolvedPickedForSave() async -> TmdbItem? {
+        guard let p = picked else { return nil }
+        let wantMovie = (mediaFolder == .movie)
+        guard (wantMovie && p.kind != "movie") || (!wantMovie && p.kind == "movie") else { return p }
+        func norm(_ s: String) -> String {
+            s.replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "：", with: "")
+                .replacingOccurrences(of: ":", with: "")
+                .lowercased()
+        }
+        let want = norm(p.name)
+        let kind = wantMovie ? "movie" : "tv"
+        if let alt = candidates.first(where: { $0.kind == kind && (norm($0.name) == want || norm($0.originalName) == want) }) {
+            picked = alt
+            return alt
+        }
+        let hits = await TmdbClient.shared.search(p.name, kind: kind)
+        if let alt = hits.first(where: { norm($0.name) == want || norm($0.originalName) == want }) {
+            picked = alt
+            return alt
+        }
+        return p
+    }
+
+    /// 用户填的目标集号（只存这几集 / 从第几集起 / 区间上界），用来决定全站重搜时带哪些关键词。
+    private var targetEpisodeForSearch: Int? {
+        guard let p = episodePick, !p.wantsAll else { return nil }
+        return p.requestedEpisodes().max()
+    }
+
+    /// 这条分享能提供的最大集号：标题写了用标题，没写就用实测值。
+    private func effectiveMaxEpisode(_ r: ResourceSearch.Result) -> Int {
+        max(ResourceSearch.Result.maxEpisode(in: r.title), probedEpisodes[r.url] ?? 0)
+    }
+
+    /// 外层标题没标集数的链接太多，程序和用户都看不出它到底有几集。
+    /// 后台并发打开前若干条分享，把实测到的最大集号补到列表与排序依据里。
+    private func probeMissingEpisodes(_ list: [ResourceSearch.Result], limit: Int = 40) async {
+        guard center.isQuarkConnected, probeGeneration != probedGeneration else { return }
+        let targets = Array(list.filter {
+            ResourceSearch.Result.maxEpisode(in: $0.title) == 0 && probedEpisodes[$0.url] == nil
+        }.prefix(limit))
+        guard !targets.isEmpty else {
+            probedGeneration = probeGeneration
+            return
+        }
+        await withTaskGroup(of: (String, Int?).self) { group in
+            var inflight = 0
+            for r in targets {
+                if inflight >= 6, let done = await group.next() {
+                    if let ep = done.1 {
+                        await MainActor.run { probedEpisodes[done.0] = ep }
+                    }
+                    inflight -= 1
+                }
+                inflight += 1
+                group.addTask { (r.url, await TransferService.probeMaxEpisode(url: r.url)) }
+            }
+            for await done in group {
+                if let ep = done.1 {
+                    await MainActor.run { probedEpisodes[done.0] = ep }
+                }
+            }
+        }
+        DistLog.write("probe-missing-episodes done=\(probedEpisodes.count)")
+        probedGeneration = probeGeneration
+        rankNonce &+= 1
+    }
+
+    /// 「全站搜索并保存」：不选任何链接，按剧名 + 目标集数实时重搜所有站点与 TG 群。
+    /// 以前这里只在窗口打开时那批旧结果里挑（遮天只到 182 集），
+    /// 现在每次点都会真正走一遍全站搜索，把新收录的分享带进来。
+    private func freshWholeSiteSearch(targetEpisode: Int?) async -> [ResourceSearch.Result] {
+        let base = activeKeyword.isEmpty ? keyword : activeKeyword
+        let show = targetFolderName
+        var keywords: [String] = []
+        for kw in [base, show] where !kw.isEmpty && !keywords.contains(kw) { keywords.append(kw) }
+        if let n = targetEpisode, n > 0, !show.isEmpty {
+            for kw in ["\(show) \(n)集", "\(show) 更新至\(n)集"]
+                where !keywords.contains(kw) { keywords.append(kw) }
+        }
+        var seen = Set<String>()
+        var all: [ResourceSearch.Result] = []
+        await withTaskGroup(of: [ResourceSearch.Result].self) { group in
+            for kw in keywords {
+                group.addTask { await ResourceSearch.search(kw) }
+            }
+            for await batch in group {
+                for r in batch where r.isQuark && seen.insert(r.url).inserted {
+                    all.append(r)
+                }
+            }
+        }
+        return all.sorted { $0.datetime > $1.datetime }
+    }
+
     private func acquire(allSites: Bool = false) async {
         busy = true
         gatheringAll = allSites
@@ -1267,16 +1406,16 @@ struct SearchResultsView: View {
         defer { busy = false; gatheringAll = false }
 
         let showTitle = targetFolderName
-        // TMDB 挑中的是电影就进「电影」，是剧/动漫就进「剧集」（手动选的电影以手动为准）
-        let pickedMovie: Bool? = picked.map { $0.kind == "movie" }
-        let targetFolder: ResourceCenter.MediaFolder = (pickedMovie == true) ? .movie
-            : ((pickedMovie == false) ? .tv : mediaFolder)
+        let effectivePicked = await resolvedPickedForSave()
+        // 分类完全按用户选的模式走：选电影就按电影规则存，选剧集就按剧集规则存。
+        // TMDB 只提供海报与 ID，绝不反过来改分类。
+        let targetFolder: ResourceCenter.MediaFolder = mediaFolder
         let merged = center.addWatch(.init(title: showTitle,
                                            keyword: activeKeyword.isEmpty ? keyword : activeKeyword,
                                            folder: targetFolder.rawValue,
-                                           poster: picked?.poster ?? "",
+                                           poster: effectivePicked?.poster ?? "",
                                            isMovie: targetFolder == .movie,
-                                           folderWasLearned: pickedMovie != nil))
+                                           folderWasLearned: true))
         let watchId = merged.id
 
         // 没登录夸克就没法转存，先把话说清楚，别让人等一圈回来才看到失败。
@@ -1286,15 +1425,46 @@ struct SearchResultsView: View {
         }
 
         // 资源不够再补一次（内核交过来的结果可能只有一部分）
-        var pool = orderedCandidates
-        if allSites {
-            // 全站搜刮：不锁单条，合集包绝不进池子（TransferService 里也会再挡一次）
-            let sites = Set(["好搜库", "盘搜", "L9盘搜", "PanSearch"])
-            // 合集包也进池子：它里面照样有这部剧的集，存的时候按文件名只挑本剧的
-            let all = results.filter(\.isQuark)
-            let fromSites = all.filter { sites.contains($0.site) }
-            pool = fromSites.isEmpty ? all : fromSites
+        let wantEpisode = targetEpisodeForSearch
+        // 不选链接 + 填了集数，或明确点了「全站搜索并保存」→ 实时全站重搜
+        let wholeSite = allSites || (selectedURL == nil && !manualMode && wantEpisode != nil)
+        var pool: [ResourceSearch.Result] = []
+        if wholeSite {
+            probeGeneration &+= 1
+            status = wantEpisode.map { "正在全站搜索《\(showTitle)》第 \($0) 集…" }
+                ?? "正在全站搜索《\(showTitle)》…"
+            let fresh = await freshWholeSiteSearch(targetEpisode: wantEpisode)
+            // 外层标题没写集数的，打开分享实测，避免真有目标集的分享被埋没
+            if wantEpisode != nil {
+                await probeMissingEpisodes(fresh)
+            }
+            var seen = Set<String>()
+            let merged = (fresh + results.filter(\.isQuark)).filter { seen.insert($0.url).inserted }
+            // 覆盖目标集数的分享排最前，先试它们；其余留着兜底
+            if let n = wantEpisode, n > 0 {
+                pool = merged.sorted { a, b in
+                    let ca = effectiveMaxEpisode(a) >= n
+                    let cb = effectiveMaxEpisode(b) >= n
+                    if ca != cb { return ca }
+                    return a.datetime > b.datetime
+                }
+            } else {
+                pool = merged
+            }
             selectedURL = nil
+            let covering = wantEpisode.map { n in pool.filter { effectiveMaxEpisode($0) >= n }.count } ?? 0
+            DistLog.write("whole-site-search 《\(showTitle)》 fresh=\(fresh.count) merged=\(pool.count) covering=\(covering) want=\(wantEpisode ?? 0)")
+            // 全站搜遍了还是没有目标集：直接给明确提示，别让人干等或误以为没反应
+            if let n = wantEpisode, n > 0, covering == 0 {
+                let highest = pool.map { effectiveMaxEpisode($0) }.max() ?? 0
+                let msg = highest > 0
+                    ? "全站搜了 \(pool.count) 条资源（含全部资源站和 TG 群），最高只到第 \(highest) 集，没有第 \(n) 集，这次一集都没存。可以换个关键词再搜，或等以后新分享出来后由巡检自动补齐。"
+                    : "全站搜了 \(pool.count) 条资源，但读不到可用的集数（链接可能已失效），没有第 \(n) 集，这次一集都没存。可以换个关键词再搜。"
+                status = msg
+                noEpisodeNotice = msg
+                DistLog.write("no-episode-notice 《\(showTitle)》 want=\(n) highest=\(highest) pool=\(pool.count)")
+                return
+            }
         } else if let sel = selectedURL, let chosen = results.first(where: { $0.url == sel }) {
             // 手选了就照着这条来（仍然会走「只挑这部剧的文件」的过滤）
             pool = [chosen]
@@ -1313,7 +1483,7 @@ struct SearchResultsView: View {
         // 用户的原则：海报就是 TMDB 元数据，剧名/年份/ID 直接取海报那一条，
         // 不要再去分析中文英文符号。票选中的条目优先，其次用剧名去 TMDB 对。
         let official: String
-        if let p = picked, let id = tmdbIdOf(p), !p.name.isEmpty {
+        if let p = effectivePicked, let id = tmdbIdOf(p), !p.name.isEmpty {
             let base = p.year.isEmpty ? p.name : "\(p.name) (\(p.year))"
             official = "\(base) {tmdb-\(id)}"
         } else {
@@ -1321,7 +1491,14 @@ struct SearchResultsView: View {
             official = r.isEmpty ? showTitle : r
         }
         let destTitle = official
-        status = "找到 \(pool.count) 条夸克资源，正在转存到 \(targetFolder.rawValue)/\(destTitle)…"
+        let coverInfo: String
+        if wholeSite, let n = wantEpisode, n > 0 {
+            let c = pool.filter { effectiveMaxEpisode($0) >= n }.count
+            coverInfo = "（其中 \(c) 条覆盖第 \(n) 集）"
+        } else {
+            coverInfo = ""
+        }
+        status = "找到 \(pool.count) 条夸克资源\(coverInfo)，正在转存到 \(targetFolder.rawValue)/\(destTitle)…"
 
         let pick = episodePick
         if let pick, !pick.wantsAll {
@@ -1335,6 +1512,19 @@ struct SearchResultsView: View {
                                                     center: center,
                                                     pick: pick)
         status = outcome.message
+        // 标称覆盖目标集的分享全打不开 / 里面不是这部剧 → 明确告诉用户「没有」，
+        // 不让人对着一句莫名其妙的失败原因发呆，也不能报「已经存进网盘」。
+        var missedTarget = false
+        if wholeSite, let n = wantEpisode, n > 0,
+           !outcome.addedEpisodes.contains(n), !outcome.allEpisodes.contains(n) {
+            missedTarget = true
+            let coveringCount = pool.filter { effectiveMaxEpisode($0) >= n }.count
+            let highest = pool.map { effectiveMaxEpisode($0) }.max() ?? 0
+            let msg = "全站搜了 \(pool.count) 条资源（其中 \(coveringCount) 条标称到第 \(n) 集，实测最高第 \(highest) 集），但能打开的分享里都没有《\(showTitle)》第 \(n) 集，这次一集都没存。原因：\(outcome.message) 可以换个关键词再搜，或等以后新分享出来后由巡检自动补齐。"
+            status = msg
+            noEpisodeNotice = msg
+            DistLog.write("no-episode-notice-after-acquire 《\(showTitle)》 want=\(n) highest=\(highest) msg=\(outcome.message)")
+        }
         // 电影刚存进来的可能是好几个版本：立刻整理成「一部片一个文件（留最大的）」，
         // 不然用户就只看到 5 个不同画质的 Batman 躺在目录里。
         // 剧集/动漫的整理已经由 acquire 内部做完了（organizeAfterTransfer），
@@ -1350,9 +1540,22 @@ struct SearchResultsView: View {
             // 电影这条整理失败时 fixed 里会是「目录不存在/读取失败」之类
             doneRename = !(fixed.contains("目录不存在") || fixed.contains("读取失败") || fixed.contains("失败："))
         }
-        if outcome.ok {
+        // 单选链接 / 手动选集失败时，以前只把 outcome.message 写到底部状态行，
+        // 进度圈一闪就消失、也没有弹窗，用户看到的就是「闪一下没反应」。
+        // 现在任何失败都弹明确提示，并给一键全站搜索兜底。
+        if !outcome.ok && !missedTarget {
+            let msg = "\(outcome.message) 这次一集都没存。可以点「全站搜索并保存」让程序从全部资源站和 TG 群自动挑，或换一条链接再试。"
+            status = msg
+            noEpisodeNotice = msg
+            DistLog.write("acquire-ui-fail 《\(showTitle)》 wholeSite=\(wholeSite) pool=\(pool.count) msg=\(outcome.message)")
+        }
+        if outcome.ok && !missedTarget {
             doneTitle = outcome.organizedAs.isEmpty ? destTitle : outcome.organizedAs
-            center.updateWatch(id: watchId) { $0.title = destTitle }
+            let savedLink = outcome.usedURL.isEmpty ? (selectedURL ?? "") : outcome.usedURL
+            center.updateWatch(id: watchId) {
+                $0.title = destTitle
+                if !savedLink.isEmpty { $0.lastShareURL = savedLink }
+            }
             selectedURL = nil
             // 存完停在图1 那个页面（手动 / 选集都看得见），别把人又弹回海报详情
             manualMode = true
@@ -1417,14 +1620,14 @@ struct SearchResultsView: View {
                 DistLog.write("tap-acquire-all-footer")
                 Task { await acquire(allSites: true) }
             } label: {
-                Label("全站搜刮", systemImage: "square.and.arrow.down.on.square")
+                Label("全站搜索并保存", systemImage: "square.and.arrow.down.on.square")
             }
             .controlSize(.large)
-            .disabled(busy || quarkCount == 0)
-            .help("不锁定任何一条分享：把资源站的全部结果一条条刮出这部剧的集（合集包里别的剧不要）")
+            .disabled(busy)
+            .help("不选链接：实时搜全部资源站与 TG 群，按上面填的集数挑能覆盖的分享保存")
             Button(footerTitle) {
                 DistLog.write("tap-acquire")
-                Task { await acquire() }
+                Task { await acquire(allSites: selectedURL == nil && !manualMode) }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)

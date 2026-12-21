@@ -235,6 +235,9 @@ final class TmdbClient {
         return merged.sorted { a, b in
             let ea = exact(a), eb = exact(b)
             if ea != eb { return ea }
+            // 同名同年既有剧集又有电影（如《东京复仇者》tv/105009 与 movie/698201）：
+            // 剧集排前面，避免默认选中同名电影、把连载剧存进「电影」。
+            if a.year == b.year, a.kind != b.kind { return a.kind == "tv" }
             return a.year > b.year
         }
     }

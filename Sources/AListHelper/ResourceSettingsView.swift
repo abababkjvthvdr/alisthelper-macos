@@ -250,22 +250,22 @@ struct ResourceSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            // 只查手动链接：不去资源站搜刮
+            // 手动链接优先：先看手动链接，失效/没新集就自动全局搜索兜底
             HStack(spacing: 8) {
                 Toggle("", isOn: Binding(
                     get: { scheduler.manualOnly },
-                    set: { scheduler.manualOnly = $0; patrolStatus = $0 ? "只查手动链接" : "资源站和手动链接都查" }
+                    set: { scheduler.manualOnly = $0; patrolStatus = $0 ? "手动链接优先，失效自动搜全网" : "每次都全局搜索" }
                 ))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .controlSize(.small)
-                Text("只查手动链接")
+                Text("手动链接优先")
                     .font(.system(size: 12))
                 Spacer()
             }
             Text(scheduler.manualOnly
-                 ? "开着：巡检只检查你在「剧集链接 / 电影链接」里保存的那条分享，不在资源站搜刮；链接里没有就是没有。"
-                 : "关着：巡检会去资源站搜最新分享，也会查你的手动链接。")
+                 ? "开着：巡检先查你保存的分享；一旦失效或不再更新，自动去资源站全局搜索换一条能更新的，保证追到最新集。"
+                 : "关着：巡检每次都直接去资源站全局搜索最新分享（手动链接也照常查）。")
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
 

@@ -27,6 +27,11 @@ enum ShareRules {
                                          with: " ", options: .regularExpression)
         stem = stem.replacingOccurrences(of: #"[\s\[【(（_-]\d{1,2}\s*季"#,
                                          with: " ", options: .regularExpression)
+        // 网盘对重复文件会自动加末尾的「(1)/（1）」副本标记（半角/全角括号都算）。
+        // 例：`05（1）` / `火旺 05 (1)` 里的「(1)」不是集号，去掉后再认集号，
+        // 否则 `05（1）` 会被当成「认不出集号」而跳过、不改名。
+        stem = stem.replacingOccurrences(of: #"\s*[（(]\s*\d{1,2}\s*[）)]\s*$"#,
+                                         with: " ", options: [.regularExpression])
         // 只排除真正的分辨率/编码数字。注意：8、10、2、4 是正常集号（第 8 集、第 10 集），不能当噪声。
         func isNoise(_ v: Int) -> Bool {
             [2160, 1440, 1080, 720, 576, 480, 360, 265, 264].contains(v)
@@ -88,6 +93,29 @@ enum ShareRules {
             return n
         }
         return 1
+    }
+
+    /// 从资源站外层标题里的「篇名」推断季号。
+    ///
+    /// 资源站常把篇章当季发（`东京复仇者三天战争篇` = 第 4 季），而分享里的文件
+    /// 往往只叫 `12.mp4`，没有季号 → 只靠文件名会落成 s01e12。
+    /// 显式「第N季 / SxxExx」优先走 season(from:)，这里只补「篇名」这种没有季号的情况。
+    static func seasonHint(fromArcTitle title: String) -> Int? {
+        let explicit = #"(?i)[Ss]\d{1,2}\s*[Ee]\d{1,4}|[Ss]eason\s*0*\d{1,2}|(?:第\s*|E[Pp]?\s*)[一二三四五六七八九十两\d]{1,3}\s*[季部]|[\s\[【(（_-]0*\d{1,2}\s*季"#
+        if title.range(of: explicit, options: .regularExpression) != nil {
+            let s = season(from: title)
+            return s > 0 ? s : nil
+        }
+        let cleaned = title.replacingOccurrences(of: " ", with: "")
+        // 篇名 → 季号（平台 / 资源站分季口径；TMDB 把全剧并成一季时尤其有用）
+        let arcMap: [(String, Int)] = [
+            ("三天战争篇", 4),
+            ("血色万圣节篇-决战", 3),
+            ("血色万圣节篇-命运", 2),
+            ("血色万圣节篇", 2),
+        ]
+        for (arc, n) in arcMap where cleaned.contains(arc) { return n }
+        return nil
     }
 
     /// 「三」「十二」「二十五」→ 数字
@@ -490,7 +518,9 @@ enum ShareRules {
             guard let ep = episode(from: name) else { return true }   // 认不出集号：名字不否决，照集号/季规则走
             // 只有「超过全剧总集数」才排除（同名短剧常有 500 集那种）；
             // 比当前更新进度多一两集（标 289、实际更新到 288）属于资源站写错，照常存。
-            if maxEpisode > 0, ep > maxEpisode { return false }
+            // 用户明确手动选了集（只存这几集 / 从第几集起 / 某个区间）时，以用户选的集号为准：
+            // 年番（凡人修仙传 205 集）在 TMDB 里常按分季只记 30 集，不能用 30 把 205 挡掉。
+            if maxEpisode > 0, !hasPick, ep > maxEpisode { return false }
             return hasPick ? wants(ep) : true
         }
     }

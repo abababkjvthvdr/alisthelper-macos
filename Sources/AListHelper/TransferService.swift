@@ -87,6 +87,18 @@ enum TransferService {
             }
         }
 
+        /// 用户这次想存的集号。手动选集时**绝不能被 TMDB 的分季总集数截断**：
+        /// 年番（凡人修仙传 205 集、完美世界 289 集）在 TMDB 里常按「第一季 30 集」记，
+        /// 用 `1...total` 去筛会把用户选的 205 筛成空集，然后误报「已经有全部 30 集了」。
+        func requestedEpisodes(total: Int = 0) -> Set<Int> {
+            switch mode {
+            case .all: return total > 0 ? Set(1...total) : []
+            case .only: return episodes
+            case .from: return from > 0 ? Set(from...max(total, from)) : []
+            case .range: return upper >= lower ? Set(lower...upper) : []
+            }
+        }
+
         /// 按集号筛分享里的文件。
         ///
         /// 只有**文件名里真写了集号**的才参与筛选：
@@ -314,6 +326,8 @@ enum TransferService {
 
         // 本地已有的集号：决定「补哪些集」
         var have: Set<Int> = []
+        // 网盘里已存的「季+集」，作为本次转存的增量基线：只补比它更新的集，缺的中间集不补。
+        var savedKeys: Set<EpKey> = []
         var madeRootFolder = false
         do {
             let rootId = center.rootFid.isEmpty ? "0" : center.rootFid
@@ -325,7 +339,9 @@ enum TransferService {
             madeRootFolder = made.created
             let items = (try? await client.listItems(directoryId: showId, size: 200)) ?? []
             for it in items { have.formUnion(episodes(in: it.name)) }
+            savedKeys = await existingEpisodes(client: client, directoryId: showId, season: 0)
         } catch let e as QuarkAuthError {
+            DistLog.write("acquire-exit 《\(showName)》 夸克登录失效：\(e.message)")
             return Outcome(ok: false, message: e.message)
         } catch {
             // 目录列不出来不影响转存，继续
@@ -356,6 +372,7 @@ enum TransferService {
         let dead = Set(center.watches.first(where: { $0.id == watchId })?.deadUrls ?? [])
         let liveCandidates = dead.isEmpty ? candidates : candidates.filter { !dead.contains($0.url) }
         if liveCandidates.isEmpty, !candidates.isEmpty {
+            DistLog.write("acquire-exit 《\(showName)》 候选链接全部已被拉黑 cand=\(candidates.count) dead=\(dead.count)")
             return Outcome(ok: false,
                            message: "这些分享都被夸克判为违规封禁了（\(dead.count) 条），已全部拉黑，换个关键词再搜")
         }
@@ -377,7 +394,7 @@ enum TransferService {
         var probeReport: [String: Set<Int>] = [:]
         if let pick, !pick.wantsAll, candidates.contains(where: \.isQuark) {
             let probed = await sharesContaining(pick, queue: candidates.filter(\.isQuark),
-                                                client: client, report: &probeReport)
+                                                client: client, show: showName, report: &probeReport)
             usable = probed
             if probed.isEmpty {
                 // 一条都没有你要的集 → **一集都不存**，把「每条分享里有哪几集」说清楚
@@ -391,6 +408,7 @@ enum TransferService {
                 if pick.season == 0, let top = found.max(), top <= 60 {
                     hint = "。资源站里这类长剧常按「年番 / 季」分开发（每条分享只有几十集），在「季」里选第几番再试一次"
                 }
+                DistLog.write("acquire-exit 《\(showName)》 选集探测无命中 pick=\(pick.summary) probed=\(probeReport.count) found=\(found.prefix(30).map(String.init).joined(separator: ","))")
                 return Outcome(ok: false,
                                message: "没找到有 \(pick.summary) 的分享，一集都没存\(seen)\(hint)")
             }
@@ -399,12 +417,13 @@ enum TransferService {
         var queue: [ResourceSearch.Result]
         if let usable {
             guard !usable.isEmpty else {
+                DistLog.write("acquire-exit 《\(showName)》 usable 为空")
                 return Outcome(ok: false, message: "这几条分享里都没有你选的集（\(pick?.summary ?? "")），换一条分享或者改选集试试")
             }
             queue = usable.count == 1
                 ? Array(usable.prefix(1))
                 : await ranked(candidates: usable, title: title, haveEpisodes: have,
-                               alreadySaved: already, policy: policy)
+                               alreadySaved: already, policy: policy, pick: pick)
             if queue.isEmpty { queue = usable }
         } else if candidates.count == 1, let only = candidates.first, only.isQuark {
             queue = [only]
@@ -413,9 +432,11 @@ enum TransferService {
                                  title: title,
                                  haveEpisodes: have,
                                  alreadySaved: already,
-                                 policy: policy)
+                                 policy: policy,
+                                 pick: pick)
         }
         guard !queue.isEmpty else {
+            DistLog.write("acquire-exit 《\(showName)》 queue 为空 cand=\(candidates.count)")
             return Outcome(ok: false, message: "没有可转存的夸克资源（换个关键词，或资源站里还没有这部剧）")
         }
 
@@ -441,6 +462,7 @@ enum TransferService {
                 DistLog.write("Rule7: 《\(title)》跳过 \(before - queue.count) 条标题不覆盖的分享（需要第 \(need.min() ?? 0) 集起）")
             }
             if queue.isEmpty {
+                DistLog.write("acquire-exit 《\(showName)》 Rule7 全部过滤 need=\(need.min() ?? 0)")
                 return Outcome(ok: false,
                                message: "这些分享的标题都写着更新到更早的集数，覆盖不到你要的集（需要第 \(need.min() ?? 0) 集），已跳过，没有白转存")
             }
@@ -490,18 +512,23 @@ enum TransferService {
         let isMovie = folder == .movie
         for item in queue {
             if isMovie, !addedAll.isEmpty { break }
-            // 还缺哪些集（知道总集数就按 1…total 算，否则看这条分享能给什么）
+            // 还缺哪些集：手动选集时按用户选的集号算，不受 TMDB 分季总集数 total 截断
             let stillMissing: Set<Int> = {
+                if let pick, !pick.wantsAll {
+                    return pick.requestedEpisodes(total: total).subtracting(have).subtracting(addedAll)
+                }
                 guard total > 0 else { return [] }
-                let want = pick?.wantsAll == false ? Set(1...total).filter { pick!.contains($0) } : Set(1...total)
-                return want.subtracting(have).subtracting(addedAll)
+                return Set(1...total).subtracting(have).subtracting(addedAll)
             }()
             if total > 0 && stillMissing.isEmpty && !addedAll.isEmpty { break }
             round += 1
             tried += 1
+            // 「只补比网盘已存最大集更新的集」是巡检/全自动规则；用户明确手动选集时
+            // 以选集为准（比如想补回前面缺的旧集），不套增量基线。
+            let baseline = (pick?.wantsAll == false) ? nil : savedKeys.max()
             let outcome = await transfer(item, folder: folder, showTitle: title, center: center,
                                          skipRange: skipRange, skipText: skipText, pick: pick,
-                                         outerLimit: outerLimit)
+                                         outerLimit: outerLimit, onlyNewerThan: baseline)
             guard outcome.ok else {
                 lastMessage = outcome.message
                 // 写入外壳日志：界面「一直转存」时，打开 /tmp/alisthelper-wrapper.log
@@ -611,7 +638,8 @@ enum TransferService {
                 msg += "；新增 \(eps.count) 集：第 \(eps.prefix(15).map(String.init).joined(separator: "、"))\(eps.count > 15 ? "…" : "") 集"
             }
             if usedURLs.count > 1 { msg += "（来自 \(usedURLs.count) 条不同分享）" }
-            if total > 0 {
+            // 手动选集时不再拿 TMDB 分季总集数去评价「还差几集」，避免 205 集存完却说「还差 30 集」
+            if total > 0, pick?.wantsAll != false {
                 let nowHave = have.union(addedAll)
                 let missing = (1...total).filter { !nowHave.contains($0) }
                 if missing.isEmpty {
@@ -636,12 +664,19 @@ enum TransferService {
         }
 
         // 一集都没新增：是不是本来就已经齐了？
-        if total > 0 {
-            let want = pick?.wantsAll == false ? Set(1...total).filter { pick!.contains($0) } : Set(1...total)
-            if want.subtracting(have).isEmpty {
+        // 手动选集时按用户选的集号判断；以前拿 `Set(1...total).filter{pick.contains}`，
+        // 年番用户选第 205 集而 TMDB 只记 30 集时 want 为空 → 误报「已经有全部 30 集」。
+        if total > 0 || (pick?.wantsAll == false) {
+            let want = (pick?.wantsAll == false)
+                ? pick!.requestedEpisodes(total: total)
+                : (total > 0 ? Set(1...total) : [])
+            if !want.isEmpty, want.subtracting(have).isEmpty {
                 _ = orgn
-                var res = Outcome(ok: true,
-                                  message: "《\(title)》已经有全部 \(total) 集了，没有重复保存")
+                let pickedText = want.sorted().prefix(12).map(String.init).joined(separator: "、")
+                let msg = (pick?.wantsAll == false)
+                    ? "《\(title)》你选的第 \(pickedText) 集网盘里已经存过了，没有重复保存"
+                    : "《\(title)》已经有全部 \(total) 集了，没有重复保存"
+                var res = Outcome(ok: true, message: msg)
                 res.allEpisodes = have.sorted()
                 res.organizedAs = orgn
                 res.renamed = organized.renamed
@@ -682,9 +717,8 @@ enum TransferService {
     /// 返回 nil 表示「说不好需要哪几集」，调用方就不做这道拦截（宁可不拦，也别误拦）。
     static func neededEpisodes(have: Set<Int>, pick: EpisodePick?, total: Int) -> Set<Int>? {
         if let pick, !pick.wantsAll {
-            var want = Set<Int>()
-            let upper = total > 0 ? total : 3000
-            for ep in 1...upper where pick.contains(ep) { want.insert(ep) }
+            // 手动选的集号优先于 TMDB 分季总集数，不能用 `1...total` 截断
+            let want = pick.requestedEpisodes(total: total)
             return want.isEmpty ? nil : want
         }
         // 没选集：本地已有的集不算「需要」
@@ -832,7 +866,8 @@ enum TransferService {
                               skipSeason: share.watchedSeason,
                               partsEnabled: share.watchedEnabled,
                               watchedParts: share.watchedPartsText,
-                              haveEpisodes: have)
+                              haveEpisodes: have,
+                              onlyNewerThan: have?.max())
     }
 
     /// 把集号压成「2、3、4–7、9」这样的人话。
@@ -1561,26 +1596,65 @@ enum TransferService {
     /// 在候选分享里找**真的含有你要的那几集**的（按选集规则筛，apk/jpg/别的剧不算）。
     /// 用户的要求：选了 3、4、5、6、7 就只找有这几集的分享，没有就别存。
     /// 顺带把「每条分享里有哪几集」记进 `report`，找不到时能给准确提示。
+    /// 打开一条分享，读出里面实际最大的集号。外层标题没写集数时靠它补真值。
+    static func probeMaxEpisode(url: String, client: QuarkClient? = nil) async -> Int? {
+        guard let parsed = QuarkClient.parseShareURL(url) else { return nil }
+        let c = client ?? QuarkClient(cookie: ResourceCenter.shared.quarkCookie)
+        guard let stoken = try? await c.shareToken(pwdId: parsed.pwdId, passcode: parsed.passcode),
+              let files = try? await c.shareTree(pwdId: parsed.pwdId, stoken: stoken) else { return nil }
+        return files.filter { !$0.isDir }.compactMap { ShareRules.episode(from: $0.name) }.max()
+    }
+
     private static func sharesContaining(_ pick: EpisodePick,
                                          queue: [ResourceSearch.Result],
                                          client: QuarkClient,
-                                         limit: Int = 10,
+                                         limit: Int = 40,
+                                         show: String = "",
                                          report: inout [String: Set<Int>]) async -> [ResourceSearch.Result] {
         var out: [ResourceSearch.Result] = []
         // 选集探测只看集号：外层搜索结果已经确认是这部剧，内层名字不改也不影响命中。
         let rules = ShareRules.filter(pick: pick, trustOuterTitle: true)
-        for r in queue.prefix(limit) {
+        let want = ShareRules.key(show)
+        // 先剔掉明显不是这部剧的分享（如「拼命科举成状元…（999集）AI短剧」）：
+        // 这类分享随便就有几百集，按集号探测必命中，实际转存时却因剧名不符被整条跳过，
+        // 还会把真正有目标集的分享挤出探测名额。标题没写剧名（纯数字/纯更新进度）的照常放行。
+        let ordered = queue
+            .filter { r in
+                if r.isMegaPack { return false }
+                guard !want.isEmpty else { return true }
+                let title = r.title
+                let looksLikeOtherShow = !ShareRules.belongs(title, show: show)
+                    && (title.localizedCaseInsensitiveContains("短剧")
+                        || title.localizedCaseInsensitiveContains("AI")
+                        || ResourceSearch.Result.maxEpisode(in: title) >= 300)
+                return !looksLikeOtherShow
+            }
+            .sorted { a, b in
+                // 标题标了集数的优先，同样集数下标题含剧名的优先，再按时间新
+                let ea = ShareRules.belongs(a.title, show: show)
+                let eb = ShareRules.belongs(b.title, show: show)
+                if ea != eb { return ea }
+                let ca = ResourceSearch.Result.maxEpisode(in: a.title)
+                let cb = ResourceSearch.Result.maxEpisode(in: b.title)
+                if ca != cb { return ca > cb }
+                return a.datetime > b.datetime
+            }
+        var probedCount = 0
+        for r in ordered.prefix(limit) {
             guard let parsed = QuarkClient.parseShareURL(r.url),
                   let stoken = try? await client.shareToken(pwdId: parsed.pwdId, passcode: parsed.passcode),
                   let files = try? await client.shareTree(pwdId: parsed.pwdId, stoken: stoken) else { continue }
+            probedCount += 1
             // 记录这条分享里「这部剧」有哪些集（不按选集过滤，用来给准确提示）
-            let all = Set(files.filter { !$0.isDir && ShareRules.belongs($0.name, show: "") }
+            let all = Set(files.filter { !$0.isDir && (show.isEmpty || ShareRules.belongs($0.name, show: show)) }
                 .compactMap { ShareRules.episode(from: $0.name) })
             report[r.url] = all
-            let hit = Set(files.filter { !$0.isDir && rules.accepts($0.name, show: "") }
+            let hit = Set(files.filter { !$0.isDir && rules.accepts($0.name, show: show) }
                 .compactMap { ShareRules.episode(from: $0.name) })
             if !hit.isEmpty { out.append(r) }
         }
+        let allFound = report.values.flatMap { $0 }.sorted()
+        DistLog.write("shares-containing 《\(show)》 probed=\(probedCount) hit=\(out.count) want=\(pick.summary) found=\(allFound.prefix(30).map(String.init).joined(separator: ","))")
         return out
     }
 
@@ -1625,7 +1699,8 @@ enum TransferService {
                        haveEpisodes: Set<Int>,
                        alreadySaved: Set<String>,
                        policy: EpisodePolicy,
-                       ignoreUsed: Bool = false) async -> [ResourceSearch.Result] {
+                       ignoreUsed: Bool = false,
+                       pick: EpisodePick? = nil) async -> [ResourceSearch.Result] {
         let expected = await expectedEpisodes(title: title)
         let newestLocal = haveEpisodes.max() ?? 0
 
@@ -1655,8 +1730,9 @@ enum TransferService {
             if strength == nil { s -= 80 }
             if alreadySaved.contains(r.url) && !ignoreUsed { s -= 35 }
             if looksLikeFullPack(r.title) { s -= 10 }
-            // 集号超过 TMDB 记录的总集数：不是这部剧（同名短剧/别的剧），直接排除，不参与排序
-            if expected > 0, ep > expected { continue }
+            // 集号超过 TMDB 记录的总集数：不是这部剧（同名短剧/别的剧），直接排除，不参与排序。
+            // 用户明确手动选集时跳过这条（年番连续编号 205 > TMDB 第一季 30 集）。
+            if expected > 0, ep > expected, (pick == nil || pick!.wantsAll) { continue }
             if ep == 0 { s -= 8 }
             // 比本地新才有意义；差太多说明是错版本
             if newestLocal > 0, ep > newestLocal {
@@ -1765,14 +1841,12 @@ enum TransferService {
         return out
     }
 
-    /// 用 TMDB 再确认一次「这是剧还是电影」，把传进来的分类纠正过来。
-    /// 判不准（TMDB 没收录 / 两边都有同名）就保持调用方的判断。
+    /// 分类完全按用户选的模式走：选「电影」就按电影规则存，选「剧集」就按剧集规则存。
+    /// TMDB 同名条目（如《东京复仇者》既有 tv 又有 movie）只用来取海报/ID，绝不反过来改分类。
     static func verifiedFolder(_ folder: ResourceCenter.MediaFolder,
                                title: String) async -> ResourceCenter.MediaFolder {
-        let pure = showPureName(title)
-        guard !pure.isEmpty else { return folder }
-        guard let kind = await ResourceCenter.tmdbKind(for: pure) else { return folder }
-        return kind == "movie" ? .movie : .tv
+        _ = title
+        return folder
     }
 
     /// 这部剧 TMDB 记录的总集数（没有 Key / 查不到时返回 0）。
@@ -1873,7 +1947,8 @@ enum TransferService {
                          partsEnabled: Bool = false,
                          watchedParts: String = "",
                          haveEpisodes: Set<EpKey>? = nil,
-                         outerLimit: Int = 0) async -> Outcome {
+                         outerLimit: Int = 0,
+                         onlyNewerThan: EpKey? = nil) async -> Outcome {
         let center = centerParam ?? .shared
         guard center.isQuarkConnected else {
             return Outcome(ok: false, message: "还没连接夸克网盘，先在设置里扫码登录")
@@ -1906,11 +1981,15 @@ enum TransferService {
             let showName = normalizeShowFolder(showTitle)
             // 同一部剧只允许一个文件夹：已有就并进去，没有才建（以前会因为它了年份标记而再建一个）
             let showId = try await showFolderId(showName, categoryId: categoryId, client: client).id
+            // 资源站外层标题里的篇名也能定季（`东京复仇者三天战争篇` = 第 4 季），
+            // 否则分享里的 `12.mp4` 没季号，会被当成 s01e12。
+            let arcSeason = ShareRules.seasonHint(fromArcTitle: result.title)
             // 每一部分开：选了「第 N 部/季」就落在 `剧名/s0N/`（第一部直接放剧名目录），
             // 必须先建好子目录，否则分享里的文件会平铺进剧名目录，几部混在一起。
             var partId: String? = nil
-            if let pick, pick.season >= 2 {
-                let dirName = String(format: "s%02d", pick.season)
+            let effectiveSeason = (pick?.season ?? 0) > 0 ? pick!.season : (arcSeason ?? 0)
+            if effectiveSeason >= 2 {
+                let dirName = String(format: "s%02d", effectiveSeason)
                 partId = try await client.findOrCreateFolder(name: dirName, parentId: showId)
             }
             // 不分季（或用户指定了某一季）时默认落在这层；多季的情况下面会给每一季单独建 sNN
@@ -1932,7 +2011,10 @@ enum TransferService {
             let tagged = try await client.shareTreeTagged(pwdId: parsed.pwdId, stoken: stoken, maxDepth: 4)
             let files = tagged.map(\.item)
             var seasonFromShare: [String: Int] = [:]
-            for t in tagged { if let s = t.season { seasonFromShare[t.item.fid] = s } }
+            for t in tagged {
+                if let s = t.season { seasonFromShare[t.item.fid] = s }
+                else if let s = arcSeason { seasonFromShare[t.item.fid] = s }
+            }
             // 资源站上的**外层标题**（`嫁金钗 30集全集`）才是权威：
             // 分享里面的文件夹名经常被改成不相干的（`b-ba黑夜`）来躲审查，
             // 拿里层名字去比对必然全被当成「别的剧」丢掉 → 用户看到的「一集都没存」。
@@ -1986,7 +2068,9 @@ enum TransferService {
             // 这是零成本、本地且确定的规则，必须在 AI 前先挡掉。
             let tmdbTotal = await expectedEpisodes(title: showTitle)
             DistLog.write("tmdb-total 《\(showTitle)》=\(tmdbTotal) min-video=\(minVideoBytes / 1024 / 1024)MB count=\(toSave.count)")
-            if tmdbTotal > 0, !manualImport {
+            // 用户明确手动选集时，集号以用户选的为准，不用 TMDB 分季总集数否决整条分享：
+            // 《凡人修仙传》年番更到 205 集，TMDB 第一季只记 30 集，否则整条分享会被判成「不是这部剧」。
+            if tmdbTotal > 0, !manualImport, (pick == nil || pick!.wantsAll) {
                 let over = toSave.compactMap { it -> Int? in
                     guard !it.isDir, let ep = ShareRules.episode(from: it.name) else { return nil }
                     return ep > tmdbTotal ? ep : nil
@@ -2028,6 +2112,14 @@ enum TransferService {
             let outerConfirmed = outerOK && !result.isMegaPack
             toSave = toSave.filter { it in
                 if it.isDir || !isVideo(it.name) { return false }
+                // 增量更新（用户规则）：网盘里已存到第 N 集，就只补比 N 更新的集；
+                // 网盘缺的中间集（例如没有 1–4）一律不补。按「季+集」比较，避免第二季第 1 集被第一季挡掉。
+                // 电影没有集号概念，不走这条。
+                if let onlyNewerThan, folder != .movie {
+                    guard let ep = ShareRules.episode(from: it.name) else { return false }
+                    let s = max(1, seasonFromShare[it.fid] ?? ShareRules.season(from: it.name))
+                    guard EpKey(season: s, episode: ep) > onlyNewerThan else { return false }
+                }
                 if isJunkFile(it.name) { return false }
                 if !manualImport, isTooSmall(it.name, size: it.size) { return false }
                 if manualImport {
@@ -2233,6 +2325,7 @@ enum TransferService {
             res.organizedAs = showName
             return res
         } catch let e as QuarkAuthError {
+            DistLog.write("transfer-exit 夸克登录失效：\(e.message)")
             return Outcome(ok: false, message: e.message)
         } catch {
             let msg = error.localizedDescription

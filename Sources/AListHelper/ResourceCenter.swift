@@ -72,6 +72,9 @@ final class ResourceCenter: ObservableObject {
         var lastError: String = ""
         /// 已经转存过的分享链，避免重复
         var seenUrls: [String] = []
+        /// 最近一次保存成功时实际用的那条分享链接。
+        /// 巡检时优先检查它有没有新集，没更新/失效再自动全站搜索兜底。
+        var lastShareURL: String = ""
         /// 已作废的分享链：被夸克封禁（违规内容 41010）或明确失效的。
         ///
         /// 用户的要求：「遇到违规先把那条链接拉黑，自动换别的」。
@@ -151,7 +154,7 @@ final class ResourceCenter: ObservableObject {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, title, keyword, folder, lastEpisode, checkedAt, poster, maxSeen, lastError, seenUrls, enabled, isMovie, folderWasLearned, watchedFrom, watchedTo, watchedEnabled, watchedSeason, watchedPartsText, manualLinkOwned
+            case id, title, keyword, folder, lastEpisode, checkedAt, poster, maxSeen, lastError, seenUrls, lastShareURL, enabled, isMovie, folderWasLearned, watchedFrom, watchedTo, watchedEnabled, watchedSeason, watchedPartsText, manualLinkOwned
         }
 
         init() {}
@@ -192,6 +195,7 @@ final class ResourceCenter: ObservableObject {
             maxSeen = try c.decodeIfPresent(Int.self, forKey: .maxSeen) ?? 0
             lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
             seenUrls = try c.decodeIfPresent([String].self, forKey: .seenUrls) ?? []
+            lastShareURL = try c.decodeIfPresent(String.self, forKey: .lastShareURL) ?? ""
             enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
             isMovie = try c.decodeIfPresent(Bool.self, forKey: .isMovie) ?? false
             folderWasLearned = try c.decodeIfPresent(Bool.self, forKey: .folderWasLearned) ?? false
@@ -401,6 +405,15 @@ final class ResourceCenter: ObservableObject {
     static func tmdbKind(for title: String) async -> String? {
         let key = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
+        // 旧版本把「同名剧集 + 电影」（如《东京复仇者》）一律缓存成 movie，
+        // 一次性清掉 movie 缓存，让修正后的同名判定重新生效。
+        let d = UserDefaults(suiteName: "com.local.AListHelper") ?? .standard
+        if !d.bool(forKey: "rc.tmdbKindCache.sameNameFix.v2") {
+            var c = tmdbKindCache()
+            for (k, v) in c where v == "movie" { c.removeValue(forKey: k) }
+            saveTmdbKindCache(c)
+            d.set(true, forKey: "rc.tmdbKindCache.sameNameFix.v2")
+        }
         if let cached = tmdbKindCache()[key] { return cached }
 
         let searched = await tmdbSearchKind(for: key)
@@ -443,13 +456,41 @@ final class ResourceCenter: ObservableObject {
         case let (t?, nil):  return t.kind
         case let (nil, m?):  return m.kind
         case (nil, nil):     return nil
-        case let (t?, m?):
-            // 两边都有：只有年份/名字能明确区分时才认
+        case (_?, _?):
+            // 两边都有（同名剧集 + 同名电影，如《东京复仇者》tv/105009 与 movie/698201）：
+            // 以前先看 movie 是否同名 → 永远判成电影，把剧集误存进「电影」。
+            // 现在只有标题本身带电影特征才判 movie，否则默认 tv（本 App 以连载剧集为主，
+            // 同名电影多半是剧场版 / 真人版）。
             let mt = TimedRename.cleanMovieName(title)
-            if norm(m.name) == norm(mt) || norm(m.originalName) == norm(mt) { return "movie" }
-            if norm(t.name) == norm(mt) { return "tv" }
-            return nil
+            let isMovieWord = mt.contains("电影") || mt.contains("剧场版") || mt.contains("movie")
+            if isMovieWord { return "movie" }
+            return "tv"
         }
+    }
+
+    /// 「类型明确无歧义」的 TMDB 判定：同名既有剧集又有电影时返回 nil，
+    /// 让调用方保留用户自己选的分类，不被同名另一半顶掉。
+    static func tmdbKindConfident(for title: String) async -> String? {
+        guard TmdbClient.hasAccess else { return nil }
+        let key = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        let searched = await tmdbSearchKind(for: key)
+        // 同名 tv 与 movie 都存在：判不准，不覆盖用户选择
+        let tv = await TmdbClient.shared.search(key, kind: "tv")
+        let movie = await TmdbClient.shared.search(key, kind: "movie")
+        func norm(_ s: String) -> String {
+            TimedRename.cleanShow(s)
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "：", with: "")
+                .replacingOccurrences(of: ":", with: "")
+                .lowercased()
+        }
+        let want = norm(key)
+        func hit(_ items: [TmdbItem]) -> Bool {
+            items.contains { norm($0.name) == want || norm($0.originalName) == want }
+        }
+        if hit(tv) && hit(movie) { return nil }
+        return searched
     }
 
     private static let tmdbKindCacheKey = "rc.tmdbKindCache"
@@ -576,6 +617,9 @@ final class ResourceCenter: ObservableObject {
     @discardableResult
     func refineMediaType(id: UUID) async -> Bool {
         guard let w = watches.first(where: { $0.id == id }) else { return false }
+        // 用户手动选过分类就一直照办：选电影按电影规则走，选剧集按剧集规则走。
+        // TMDB 同名条目（如《东京复仇者》既有 tv 又有 movie）不参与覆盖。
+        if w.folderWasLearned { return w.mediaFolder == .movie }
         let movie: Bool
         if let kind = await Self.tmdbKind(for: w.title) {
             movie = (kind == "movie")

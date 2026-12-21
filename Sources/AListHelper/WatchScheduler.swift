@@ -19,9 +19,12 @@ final class WatchScheduler: ObservableObject {
         }
     }
 
-    /// 巡检只用「手动链接」，不去资源站搜刮。
-    /// 用户的要求：「巡检只检查我手动保存的链接，链接里没有就算了，别在资源站搜刮」。
-    @Published var manualOnly: Bool = false {
+    /// 手动链接优先：先查用户保存的分享，失效/没新集就自动全局搜索兜底。
+    /// 2026-12-22 用户新要求：「分享不分享了，巡检要自动全局搜索保存最新的」。
+    /// 沿用老 key（rc.watch.manualOnly），老配置不用改：
+    ///   开着 = 手动链接优先，失效/不再更新时自动搜全网换链；
+    ///   关着 = 每次都直接全局搜索。
+    @Published var manualOnly: Bool = true {
         didSet { defaults.set(manualOnly, forKey: Keys.manualOnly) }
     }
 
@@ -84,7 +87,7 @@ final class WatchScheduler: ObservableObject {
     init() {
         enabled = defaults.bool(forKey: Keys.enabled)
         renameTogether = defaults.object(forKey: Keys.renameTogether) as? Bool ?? true
-        manualOnly = defaults.object(forKey: Keys.manualOnly) as? Bool ?? false
+        manualOnly = defaults.object(forKey: Keys.manualOnly) as? Bool ?? true
         let saved = defaults.integer(forKey: Keys.interval)
         if saved > 0 { intervalHours = saved }
         if let texts = defaults.stringArray(forKey: Keys.times) {
@@ -190,15 +193,44 @@ final class WatchScheduler: ObservableObject {
 
         let center = ResourceCenter.shared
         guard center.isQuarkConnected else { return "还没连接夸克网盘" }
-        var targets = center.watches.filter(\.enabled)
-        if manualOnly {
-            // 只检查手动保存的链接：没有手动链接的追更项这次直接跳过，
-            // 免得又去资源站搜刮一堆不确定的分享。
-            let manualTitles = Set(center.manualShares.map(\.title))
-            targets = targets.filter { manualTitles.contains($0.title) }
-            if targets.isEmpty { return "只有手动链接的巡检已开，但还没有手动链接" }
+        // 用户规则（2026-12-22）：巡检以「网盘剧集文件夹里实际存在的文件夹」为唯一基准。
+        // 不管是不是在 App 里搜过、哪怕是在夸克 App 里手写新建的剧名文件夹，
+        // 到巡检时间也自动加入追并全站搜索保存；反过来删掉的剧不会巡检。
+        let netdiskShowFolders = await Self.liveShowFolderNames()
+        var targets: [ResourceCenter.Watch] = []
+        if let live = netdiskShowFolders {
+            for folder in live {
+                let clean = TransferService.normalizeShowFolder(folder)
+                guard !clean.isEmpty else { continue }
+                if let existing = center.watches.first(where: { w in
+                    ShareRules.folderIsShow(folder, show: w.title)
+                        || ShareRules.folderIsShow(clean, show: w.title)
+                }) {
+                    if !existing.enabled { center.updateWatch(id: existing.id) { $0.enabled = true } }
+                    if let fresh = center.watches.first(where: { $0.id == existing.id }),
+                       !targets.contains(where: { $0.id == fresh.id }) {
+                        targets.append(fresh)
+                    }
+                } else {
+                    // 搜索关键词用去掉 `(年份)` 的纯剧名，资源站通常不带年份
+                    var searchName = clean
+                    if let r = searchName.range(of: #"\s*\(\d{4}\)\s*$"#, options: .regularExpression) {
+                        searchName.removeSubrange(r)
+                    }
+                    if searchName.isEmpty { searchName = clean }
+                    let created = center.addWatch(.init(title: clean, keyword: searchName,
+                                                       folder: ResourceCenter.MediaFolder.tv.rawValue,
+                                                       enabled: true, isMovie: false,
+                                                       folderWasLearned: true))
+                    if !targets.contains(where: { $0.id == created.id }) { targets.append(created) }
+                }
+            }
+            if targets.isEmpty { return "剧集文件夹里没有需要巡检的剧" }
+        } else {
+            // 读不到网盘目录（网络/登录问题）时退回原追更列表，避免误杀
+            targets = center.watches.filter(\.enabled)
+            guard !targets.isEmpty else { return "没有启用中的追更" }
         }
-        guard !targets.isEmpty else { return "没有启用中的追更" }
 
         var lines: [String] = []      // 有更新的
         let gaps: [String] = []       // 有缺集的
@@ -206,23 +238,36 @@ final class WatchScheduler: ObservableObject {
         var skipped: [String] = []    // 已观看的集都删掉了，没有要补的
         var failed: [String] = []
         for w in targets {
-            // 用户手动添加的剧集链接：只检查他给的那条分享，不去资源站换别家。
-            // 用户的要求：「设置每天检查更新我手动放进去的链接，有更新你就保存并跟进改名」。
-            if let manual = center.manualShares.first(where: { $0.folder == .tv && $0.title == w.title }) {
+            // 1) 手动链接优先：先查用户自己保存的那条分享（快、准）。
+            //    2026-12-22 用户要求：这条分享一旦失效 / 不再更新，
+            //    就自动去资源站全局搜索，换一条还在更新的分享，不能停在死链上。
+            var manualDelivered = false
+            // 优先检查「当时保存的那条分享」：手动链接页加的，或搜索结果里保存成功时记下的 lastShareURL。
+            // 它带来了新集就只用它；失效 / 没新增 / 只剩已观看集才交给下面的全站搜索兜底。
+            var savedLink = center.manualShares.first(where: { $0.folder == .tv && $0.title == w.title })
+            if savedLink == nil, !w.lastShareURL.isEmpty {
+                var tmp = ResourceCenter.ManualShare(title: w.title, url: w.lastShareURL, folder: w.mediaFolder)
+                tmp.watchedFrom = w.watchedFrom
+                tmp.watchedTo = w.watchedTo
+                tmp.watchedEnabled = w.watchedEnabled
+                tmp.watchedSeason = w.watchedSeason
+                tmp.watchedPartsText = w.watchedPartsText
+                savedLink = tmp
+            }
+            if manualOnly, let manual = savedLink {
                 let r = await runManual(manual)
-                switch r.state {
-                case .added:      lines.append(r.line)
-                case .noChange:   fresh.append(r.line.isEmpty ? "《\(w.title)》已是最新" : r.line)
-                case .skipped:    skipped.append(r.line)
-                case .failed:     failed.append(r.line)
+                if case .added = r.state {
+                    lines.append(r.line)
+                    manualDelivered = true
+                } else {
+                    // 失效 / 没新增 / 只剩已观看集：都交给下面的全局搜索兜底
+                    DistLog.write("《\(w.title)》保存的链接未带来新集，自动全局搜索兜底")
                 }
-                continue
             }
-            if manualOnly {
-                // 只跑手动链接，不在资源站搜
-                fresh.append("《\(w.title)》已是最新")
-                continue
-            }
+            if manualDelivered { continue }
+
+            // 2) 全局搜索兜底：runOne 会搜全部资源站，死链自动换下一条，
+            //    并沿用「只补比网盘已存最大集更新的集」增量规则（缺的中间集不补）。
             let r = await runOne(w)
             switch r.state {
             case .added:      lines.append(r.line)
@@ -315,6 +360,19 @@ final class WatchScheduler: ObservableObject {
                                                      renamed: organized.renamed,
                                                      extra: extra)
         return CheckResult(state: .added, line: body)
+    }
+
+    /// 列出网盘「剧集」文件夹里实际存在的剧目录名（只列目录，不创建）。
+    /// 返回 nil 表示读不到（网络/未登录）：这种情况下不按文件夹过滤，避免误杀所有剧。
+    private static func liveShowFolderNames() async -> [String]? {
+        let center = ResourceCenter.shared
+        guard center.isQuarkConnected else { return nil }
+        let client = QuarkClient(cookie: center.quarkCookie)
+        let rootId = center.rootFid.isEmpty ? "0" : center.rootFid
+        guard let cat = try? await client.findOrCreateFolder(name: ResourceCenter.MediaFolder.tv.rawValue,
+                                                            parentId: rootId) else { return nil }
+        guard let items = try? await client.listAllItems(directoryId: cat) else { return nil }
+        return items.filter(\.isDir).map(\.name)
     }
 
     /// 本地目录里现在有哪些「季 + 集」（用来看手动链接这次真的多了哪几集）。
@@ -453,6 +511,8 @@ final class WatchScheduler: ObservableObject {
             center.updateWatch(id: w.id) {
                 $0.maxSeen = afterMax
                 if afterMax > 0 { $0.lastEpisode = String(afterMax) }
+                // 全站兜底换用了新分享：把「当时保存的链接」也更新成新的，下次优先查它
+                if !outcome.usedURL.isEmpty { $0.lastShareURL = outcome.usedURL }
             }
             _ = renameNote
             // 推送正文必须写清楚：原来有哪几集（每集叫什么）、这次新增哪几集（每集叫什么）、

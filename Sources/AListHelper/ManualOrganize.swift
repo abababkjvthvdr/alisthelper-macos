@@ -186,6 +186,10 @@ enum ManualOrganize {
         var moved = 0
         var removedDirs = 0
         var keptByName = 0
+        var dedupRemoved = 0
+        /// 改名前带有「显式季号证据」的视频 fid（SxxExx / 第N季 / sNN 子目录）。
+        /// 用于区分「同一集被误存两个季号」和「真实多季的同集」。
+        var originSeasonEvidence: Set<String> = []
 
         // 1) 先把每一层目录收集出来（季号跟着目录名走）
         struct Folder { let id: String; let season: Int?; let name: String; let depth: Int }
@@ -215,10 +219,15 @@ enum ManualOrganize {
             var videoTargets: [String: String] = [:]      // 原 stem（小写）→ 新 stem
             var episodeTargets: [EpKey: String] = [:]     // (季,集) → 新 stem
             var plans: [(fid: String, from: String, to: String)] = []
+            let explicitSeason = #"(?i)[Ss]\d{1,2}\s*[Ee]\d{1,4}|[Ss]eason\s*0*\d{1,2}|(?:第\s*|E[Pp]?\s*)[一二三四五六七八九十两\d]{1,3}\s*[季部]|[\s\[【(（_-]0*\d{1,2}\s*季"#
             for v in videos {
                 guard let key = EpKey.from(fileName: v.name, folderSeason: season) else {
                     skipped += 1
                     continue
+                }
+                if folder.season != nil
+                    || v.name.range(of: explicitSeason, options: .regularExpression) != nil {
+                    originSeasonEvidence.insert(v.fid)
                 }
                 let ext = (v.name as NSString).pathExtension
                 let stem = "\(fileBase) \(key.tag)"
@@ -294,6 +303,58 @@ enum ManualOrganize {
             }
         }
 
+        // 4) 改名之后做「同集去重，留最大文件」。
+        //    这一步必须在改名之后：转存前的文件名一个叫 `Tokyo.Revengers.S04E12...mkv`、
+        //    一个叫 `12.mp4`，改名后才会变成 `剧名 s4e12.mkv` 与 `剧名 s1e12.mp4`，
+        //    此时才能确认它们是同一集的两份。只删重复、绝不丢集。
+        let finalFiles = ((try? await client.listAllItems(directoryId: showFid)) ?? []).filter { !$0.isDir }
+        struct DedupCand { let item: QuarkItem; let key: EpKey; let hasSeasonEvidence: Bool }
+        let cands: [DedupCand] = finalFiles.compactMap { f in
+            guard TransferService.isVideo(f.name), let key = EpKey.from(fileName: f.name) else { return nil }
+            return DedupCand(item: f, key: key, hasSeasonEvidence: originSeasonEvidence.contains(f.fid))
+        }
+        var deleteFids: Set<String> = []
+        // 4a. 同季同集：留体积最大的一份
+        var byKey: [EpKey: DedupCand] = [:]
+        for c in cands {
+            if let prev = byKey[c.key] {
+                if c.item.size > prev.item.size {
+                    deleteFids.insert(prev.item.fid)
+                    byKey[c.key] = c
+                } else {
+                    deleteFids.insert(c.item.fid)
+                }
+            } else {
+                byKey[c.key] = c
+            }
+        }
+        // 4b. 跨季同集：裸集号文件（如 `12.mp4`）没有季号证据，被默认落成 s1e12；
+        //     同集号另有一份带显式季号的版本（如 `S04E12` → s4e12）。
+        //     这正是「同一集被误存成 s1e12 和 s4e12」的情况，留体积大的那份。
+        //     两边都带显式季号时视为真实多季，不碰。
+        let byEpisode = Dictionary(grouping: byKey.values, by: { $0.key.episode })
+        for (_, group) in byEpisode where group.count > 1 {
+            let bare = group.filter { !$0.hasSeasonEvidence && $0.key.season == 1 }
+                .max(by: { $0.item.size < $1.item.size })
+            let explicit = group.filter { $0.hasSeasonEvidence && $0.key.season >= 2 }
+                .max(by: { $0.item.size < $1.item.size })
+            guard let b = bare, let e = explicit else { continue }
+            let loser = b.item.size >= e.item.size ? e : b
+            deleteFids.insert(loser.item.fid)
+        }
+        // 同名字幕跟着被删掉的集一起清掉
+        let removedStems = Set(finalFiles.filter { deleteFids.contains($0.fid) }
+            .map { ($0.name as NSString).deletingPathExtension })
+        for f in finalFiles where isSubtitleName(f.name)
+            && removedStems.contains((f.name as NSString).deletingPathExtension) {
+            deleteFids.insert(f.fid)
+        }
+        if !deleteFids.isEmpty, (try? await client.delete(fids: Array(deleteFids))) != nil {
+            dedupRemoved = deleteFids.count
+            out.lines.append("同集去重：删掉 \(dedupRemoved) 个较小/重复文件（保留每集最大的一份）")
+            DistLog.write("dedupe-after-rename \(currentName): 删掉 \(dedupRemoved) 个重复文件")
+        }
+
         out.renamed = failed == 0
         out.renamedCount = renamed
         out.skippedCount = skipped
@@ -305,6 +366,7 @@ enum ManualOrganize {
         if moved > 0 { summary += "，搬进剧名目录 \(moved) 个" }
         if removedDirs > 0 { summary += "，删空文件夹 \(removedDirs) 个" }
         if keptByName > 0 { summary += "，重名没搬 \(keptByName) 个" }
+        if dedupRemoved > 0 { summary += "，去重删 \(dedupRemoved) 个" }
         if failed > 0 { summary += "，失败 \(failed) 个" }
         out.note = "\(currentName)：\(summary)"
         return out
